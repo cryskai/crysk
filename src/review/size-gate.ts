@@ -593,3 +593,60 @@ export function sizeGateLine(verdict: SizeGateVerdict): string {
         `${verdict.effectiveFiles} file(s)${excluded}`
     : `size gate: SKIP — ${verdict.message}`;
 }
+
+// One hunter batch: a run of whole file records from the patch, in diff order.
+export interface DiffLineGroup {
+  // Destination paths of the group's records (diffRecordPath), in diff order.
+  paths: string[];
+  // The group's records concatenated byte for byte.
+  patch: string;
+  changedLines: number;
+}
+
+// Changed lines of one record: `+`/`-` lines inside its hunks. Counted only
+// after the first `@@`, so the ---/+++ header pair is never counted while a
+// removed line whose own text starts with "-- " (rendered "--- ") still is.
+function recordChangedLines(record: string): number {
+  let inHunks = false;
+  let count = 0;
+  for (const line of record.split("\n")) {
+    if (line.startsWith("@@")) {
+      inHunks = true;
+      continue;
+    }
+    if (inHunks && (line.startsWith("+") || line.startsWith("-"))) count++;
+  }
+  return count;
+}
+
+// Greedy grouping in diff order (exp/single-hunter T9): a file joins the
+// current group while the group stays at or under `maxLines`; a file larger
+// than `maxLines` forms its own group. Every record lands in exactly one
+// group, so the groups' patches concatenate back to the input. A leading
+// record with no path (never emitted by git) rides in the first group.
+export function groupDiffByChangedLines(
+  patch: string,
+  maxLines: number,
+): DiffLineGroup[] {
+  const groups: DiffLineGroup[] = [];
+  let current: DiffLineGroup = { paths: [], patch: "", changedLines: 0 };
+  for (const record of splitDiffRecords(patch)) {
+    const recordPath = record.startsWith("diff --git ")
+      ? diffRecordPath(record)
+      : undefined;
+    const lines = recordChangedLines(record);
+    if (current.paths.length > 0 && current.changedLines + lines > maxLines) {
+      groups.push(current);
+      current = { paths: [], patch: "", changedLines: 0 };
+    }
+    current.patch += record;
+    current.changedLines += lines;
+    if (recordPath !== undefined) current.paths.push(recordPath);
+    if (current.changedLines > maxLines) {
+      groups.push(current);
+      current = { paths: [], patch: "", changedLines: 0 };
+    }
+  }
+  if (current.patch !== "") groups.push(current);
+  return groups;
+}

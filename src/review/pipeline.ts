@@ -201,7 +201,11 @@ import {
   NO_REVIEW_INSTRUCTIONS,
   ownerPolicyText,
 } from "./preflight";
-import type { ExcludedPath } from "./size-gate";
+import {
+  type DiffLineGroup,
+  type ExcludedPath,
+  groupDiffByChangedLines,
+} from "./size-gate";
 import {
   DEFAULT_STEP_MAX_ATTEMPTS,
   DEFAULT_STEP_TIMEOUT_MS,
@@ -1068,6 +1072,7 @@ function hunterPrompt(
   toolsEnabled: boolean,
   codegraph: boolean,
   intent: PrIntent = { title: "", description: "" },
+  batchNote?: string,
 ): string {
   const wrappedTitle = wrapBlock("pr_title", nonce, intent.title);
   const wrappedDescription = wrapBlock(
@@ -1078,6 +1083,9 @@ function hunterPrompt(
   return [
     wrapBlock("patch", nonce, patch),
     "",
+    // Only on a batched run (hunterBatchLines): which part of the change this
+    // step holds. Absent, the prompt is byte-identical to an unbatched run.
+    ...(batchNote === undefined ? [] : [batchNote, ""]),
     // Right after the diff and before the budget, so the hunter reads what the
     // change is for with the change still in view. Nothing at all when the
     // author wrote neither.
@@ -1457,6 +1465,8 @@ interface RunState {
   // never a posting policy — that belongs to the materiality judge.
   reviewInstructions?: string;
   parityFired: boolean;
+  // pipeline.json's `hunter_batches`: set only when batching fired.
+  hunterBatches?: { max_lines: number; groups: string[][] };
   hunterCount: number;
   hunterFailures: number;
   // One entry per failed hunter step, in the order they settled. The CLI record
@@ -1954,26 +1964,70 @@ async function execute(
     meta: StepMeta;
     shared: boolean;
   }> = [];
-  for (const hunter of huntersAdmitted ? hunters : []) {
+  // Hunter batches (exp/single-hunter T9, CRYSK_HUNTER_BATCH_LINES). WHY: one
+  // hunter given a very large diff leaves hunks unexamined, so above N changed
+  // lines each hunter runs once per group of whole files of <= N lines
+  // (Wachiman-style batches). Drafts keep the agent's specialty, so the
+  // existing dedupe merges findings across batches; nothing after it changes.
+  // Undefined when the knob is off, the diff is at or below N, or the files
+  // form a single group: then the fan-out is exactly the unbatched one.
+  const batches = planHunterBatches(patch, reviewSpec.hunterBatchLines);
+  const allBatchPaths = batches?.flatMap((group) => group.paths) ?? [];
+  // One step per hunter, or per hunter and batch; hunter-major order.
+  const hunterSteps = (huntersAdmitted ? hunters : []).flatMap((hunter) =>
+    (batches ?? [undefined]).map((batch, batchIndex) => ({
+      hunter,
+      batch,
+      batchIndex,
+    })),
+  );
+  // Recorded only when batched steps were actually built: a run that spawns
+  // no hunter (skipped discovery, a ceiling before admission) batched nothing.
+  if (
+    batches !== undefined &&
+    hunterSteps.length > 0 &&
+    reviewSpec.hunterBatchLines !== undefined
+  ) {
+    state.hunterBatches = {
+      max_lines: reviewSpec.hunterBatchLines,
+      groups: batches.map((group) => group.paths),
+    };
+  }
+  for (const { hunter, batch, batchIndex } of hunterSteps) {
     const agent = await parseAgentFile(agentPromptPath(input, hunter.file));
     const prompt = agentPromptChoice(input, hunter, agent);
-    const name = `hunter-${hunter.key}`;
+    // Routing, model and effort are looked up by the BASE step key: a batch
+    // step must resolve exactly like the unbatched hunter step. Never derived
+    // back from the batch name, since "foo-b2" is itself a legal hunter key.
+    const baseName = `hunter-${hunter.key}`;
+    const name =
+      batch === undefined ? baseName : `${baseName}-b${batchIndex + 1}`;
     const systemPromptPath = path.join(stepsDir, `${name}.system.md`);
+    // A batched run never shares a prefix: the warm-up copies one hunter's
+    // system file per group, and every batch's prompt differs.
     const shared =
+      batch === undefined &&
       input.sharedPrefix === true &&
-      routeSharesPrefix(routeForStepKey(routePlan, name));
+      routeSharesPrefix(routeForStepKey(routePlan, baseName));
     const body = renderAgentBody(agent.body, {
       priors: input.suspicionPriors,
       gotchas,
       nonce: boundaryNonce,
     });
     const sharedBlock = hunterPrompt(
-      patch,
+      batch === undefined ? patch : batch.patch,
       input.hopBudget,
       boundaryNonce,
       agent.tools.length > 0,
       codegraph && agent.tools.includes(CODEGRAPH_TOOL),
       prIntent,
+      batch === undefined || batches === undefined
+        ? undefined
+        : batchNoteLine(
+            batchIndex + 1,
+            batches.length,
+            allBatchPaths.filter((p) => !batch.paths.includes(p)),
+          ),
     );
     // The rendered body is written run-dir-side as an audit artifact: the
     // exact system prompt each step saw survives next to its draft. With the
@@ -2000,7 +2054,7 @@ async function execute(
       model: resolveModel(input, hunter.model, prompt.model, hunter.file),
       ...stepEffortFields(
         routePlan,
-        name,
+        baseName,
         prompt.effort,
         agentRoleEffort(input, hunter),
       ),
@@ -2008,7 +2062,7 @@ async function execute(
       outPath: path.join(stepsDir, `${name}.draft.json`),
       timeoutMs: stepTimeoutMs,
       maxAttempts: DEFAULT_STEP_MAX_ATTEMPTS,
-      ...stepRouteFields(routePlan, name),
+      ...stepRouteFields(routePlan, baseName),
       parse: (finalText) => {
         const extracted = extractJsonObject(finalText);
         if (extracted === undefined) {
@@ -2118,7 +2172,8 @@ async function execute(
   state.hunterCount = hunterSpecs.length;
   emit(deps, {
     kind: "hunters-started",
-    hunters: hunterSpecs.map(({ agent }) => agent.key),
+    // Deduped: a batched hunter has several steps but one panel row.
+    hunters: [...new Set(hunterSpecs.map(({ agent }) => agent.key))],
     models: Object.fromEntries(
       hunterSpecs.map(({ agent, spec }) => [agent.key, spec.model]),
     ),
@@ -2331,7 +2386,10 @@ async function execute(
   for (const [i, entry] of hunterSpecs.entries()) {
     const outcome = settled[i];
     if (!outcome || outcome.status === "rejected") {
-      state.perAgent[entry.agent.key] = failedAgentEntry();
+      state.perAgent[entry.agent.key] = mergeAgentEntry(
+        state.perAgent[entry.agent.key],
+        failedAgentEntry(),
+      );
       recordStepFailure(
         entry.meta,
         outcome?.status === "rejected"
@@ -2355,7 +2413,10 @@ async function execute(
       continue;
     }
     const result = outcome.value;
-    state.perAgent[entry.agent.key] = perAgentEntry(result);
+    state.perAgent[entry.agent.key] = mergeAgentEntry(
+      state.perAgent[entry.agent.key],
+      perAgentEntry(result),
+    );
     recordSettlement(entry.meta, result, input.runDir);
     state.usageTotal = sumUsage(state.usageTotal, result.usage);
     accumulateUsageV2(state, result);
@@ -4196,6 +4257,10 @@ async function writePipelinePlan(
     // whose hunters all sit in groups of one has no warm-up row to tell it
     // from control. Absent means the control layout, byte for byte.
     ...(input.sharedPrefix === true ? { shared_prefix: true } : {}),
+    // Batched hunter fan-out (exp/single-hunter T9): absent unless it fired.
+    ...(state.hunterBatches === undefined
+      ? {}
+      : { hunter_batches: state.hunterBatches }),
     ...(state.diversity === undefined
       ? {}
       : {
@@ -4409,6 +4474,48 @@ function detailField(
 ): { detail: string } | Record<string, never> {
   const detail = failureDetailOf(result?.failureDetail);
   return detail === undefined ? {} : { detail };
+}
+
+// A batched hunter settles several steps under one agent key: their usage
+// adds up, and one failed batch makes the agent's row failed. With no earlier
+// entry (every unbatched hunter) the new entry is returned as is.
+function mergeAgentEntry(
+  previous: PerAgentUsage | undefined,
+  next: PerAgentUsage,
+): PerAgentUsage {
+  if (previous === undefined) return next;
+  const detail = previous.detail ?? next.detail;
+  return {
+    tokens_total: previous.tokens_total + next.tokens_total,
+    duration_ms: previous.duration_ms + next.duration_ms,
+    tokens_in: previous.tokens_in + next.tokens_in,
+    tokens_out: previous.tokens_out + next.tokens_out,
+    attempts: previous.attempts + next.attempts,
+    status: previous.status === "ok" ? next.status : previous.status,
+    ...(detail === undefined ? {} : { detail }),
+  };
+}
+
+// The groups a batched run fans each hunter over, or undefined when batching
+// does not fire: knob off (absent or 0), the diff at or below N changed lines,
+// or a diff whose files form one group anyway (a single oversized file).
+function planHunterBatches(
+  patch: string,
+  maxLines: number | undefined,
+): DiffLineGroup[] | undefined {
+  if (maxLines === undefined || maxLines <= 0) return undefined;
+  const groups = groupDiffByChangedLines(patch, maxLines);
+  const total = groups.reduce((sum, group) => sum + group.changedLines, 0);
+  if (total <= maxLines || groups.length < 2) return undefined;
+  return groups;
+}
+
+function batchNoteLine(part: number, parts: number, others: string[]): string {
+  return (
+    `This change is reviewed in ${parts} parts; this part holds ${part} of ${parts}. ` +
+    `The other changed files are reviewed separately: ${others.join(", ")}. ` +
+    "You may read them for context."
+  );
 }
 
 function failedAgentEntry(): PerAgentUsage {

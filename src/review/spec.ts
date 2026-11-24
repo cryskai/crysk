@@ -47,6 +47,10 @@ export interface MultiModelDiversityConfig {
 export interface ReviewSpec {
   agents: AgentSpec[];
   multiModelDiversity?: MultiModelDiversityConfig;
+  // Benchmark knob (CRYSK_HUNTER_BATCH_LINES, exp/single-hunter T9): a diff
+  // above this many changed lines runs each hunter once per group of files of
+  // at most this many lines. Absent or 0 leaves the hunter fan-out as before.
+  hunterBatchLines?: number;
 }
 
 export function isSafeSlug(value: string): boolean {
@@ -200,6 +204,20 @@ export function validateReviewSpec(candidate: unknown): ReviewSpec {
   });
   must(hunterCount >= 1, "spec needs at least one hunter");
   must(refuterCount <= 1, "spec allows at most one refuter");
+  if (spec.hunterBatchLines !== undefined) {
+    must(
+      typeof spec.hunterBatchLines === "number" &&
+        Number.isInteger(spec.hunterBatchLines) &&
+        spec.hunterBatchLines >= 0,
+      "spec.hunterBatchLines must be a non-negative integer",
+    );
+    // The diversity ledger records one result per agent leg; batches would
+    // record several. Refused rather than silently left unbatched.
+    must(
+      !diversityEnabled || spec.hunterBatchLines === 0,
+      "spec.hunterBatchLines does not combine with multiModelDiversity",
+    );
+  }
   return spec as unknown as ReviewSpec;
 }
 

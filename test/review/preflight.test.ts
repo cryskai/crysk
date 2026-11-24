@@ -1134,6 +1134,41 @@ describe("localReviewSpec", () => {
     expect(() => validateReviewSpec(spec)).not.toThrow();
   });
 
+  test("CRYSK_HUNTER_BATCH_LINES unset, empty or 0 leaves the spec byte-identical", () => {
+    const today = localReviewSpec({});
+    expect(today).not.toHaveProperty("hunterBatchLines");
+    expect(localReviewSpec({ CRYSK_HUNTER_BATCH_LINES: "" })).toEqual(today);
+    expect(localReviewSpec({ CRYSK_HUNTER_BATCH_LINES: "0" })).toEqual(today);
+    expect(localReviewSpec({ CRYSK_HUNTER_BATCH_LINES: " 0 " })).toEqual(today);
+  });
+
+  test("CRYSK_HUNTER_BATCH_LINES=1000 sets hunterBatchLines and keeps the agents", () => {
+    const spec = localReviewSpec({ CRYSK_HUNTER_BATCH_LINES: " 1000 " });
+    expect(spec.hunterBatchLines).toBe(1000);
+    expect(spec.agents).toEqual(localReviewSpec({}).agents);
+    expect(() => validateReviewSpec(spec)).not.toThrow();
+  });
+
+  test("a non-integer or negative CRYSK_HUNTER_BATCH_LINES is a usage error naming it", () => {
+    for (const value of ["-5", "1.5", "abc", "10x", "1e3"]) {
+      let caught: unknown;
+      try {
+        localReviewSpec({ CRYSK_HUNTER_BATCH_LINES: value });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(CliUsageError);
+      expect((caught as Error).message).toContain("CRYSK_HUNTER_BATCH_LINES");
+      expect((caught as CliUsageError).cls).toEqual({
+        kind: "config-parse",
+        source: "extra-hunters",
+      });
+    }
+    expect(() => localReviewSpec({ PRHERO_HUNTER_BATCH_LINES: "-1" })).toThrow(
+      "PRHERO_HUNTER_BATCH_LINES",
+    );
+  });
+
   test("tolerates surrounding whitespace in the env value", () => {
     const spec = localReviewSpec({
       PRHERO_EXTRA_HUNTERS: " reliability-b : deep-review-reliability.md ",
