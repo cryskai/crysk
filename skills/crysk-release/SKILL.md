@@ -196,8 +196,7 @@ The `&&` chain matters: if `v$V` fails to push, `v0` must not move. Workflows th
 otherwise run code that has no release.
 
 The tag starts `release.yml`. It runs `verify-version`, then four binary builds (each runs the suite and
-the compiled smoke), then the GitHub Release (`make_latest: true`), then `mirror-legacy`, which copies
-the release to `juanmaagd/pr-hero`. Watch it:
+the compiled smoke), then the GitHub Release (`make_latest: true`). Watch it:
 
 ```bash
 gh run list -R cryskai/crysk --workflow release.yml --limit 1
@@ -210,13 +209,10 @@ gh run watch <run-id> -R cryskai/crysk --exit-status
 gh release view v$V -R cryskai/crysk --json assets,isPrerelease --jq '.isPrerelease, (.assets[].name)'
 gh release list -R cryskai/crysk --limit 3           # v$V is Latest
 git ls-remote origin 'refs/tags/v0^{}'               # equals the release commit
-gh release list -R juanmaagd/pr-hero --limit 2       # mirror has v$V as Latest
 npm view crysk version --prefer-online               # $V
 ```
 
-A failed `mirror-legacy` job usually means `LEGACY_MIRROR_TOKEN` expired. Renew it and re-run the
-job, or run `scripts/mirror-release.sh v$V` by hand. The script is idempotent. A failed binary leg
-leaves a pushed tag with no release: see the runbook, §6 Scenario D.
+A failed binary leg leaves a pushed tag with no release: see the runbook, §6 Scenario D.
 
 ### 11. Close out
 
