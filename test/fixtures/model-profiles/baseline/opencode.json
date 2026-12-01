@@ -13,70 +13,22 @@
       "effortApplied": true,
       "tools": [],
       "systemPromptSha256": "a51e3b718bff5625db54b8eae43d913618d21c38e3c163be2dae4f33e22136a8",
-      "promptSha256": "0231a5d9fc6810a4c8b69eebd5d53404e6432825c28db77cafd107dce2902c0d",
+      "promptSha256": "72b0eb2c4a5f153c12eb313ee14b7fcd4dc96e852590c4ccc379f1dbcb2d82da",
       "cliModel": null,
       "argv": null
     },
     {
-      "name": "hunter-logic",
+      "name": "hunter-general",
       "backend": "opencode",
       "provider": "openai",
-      "model": "sonnet",
+      "model": "opus",
       "modelSnapshot": "gpt-x",
       "modelVariant": "high",
-      "effort": "xhigh",
+      "effort": "high",
       "fallbackEfforts": null,
       "effortApplied": true,
       "tools": ["Read", "Grep", "Glob", "mcp__codegraph__codegraph_explore"],
-      "systemPromptSha256": "a825bb7f6f82f234b785ce029f4a2ade064efda7ae9a468084735b67b26c6ab8",
-      "promptSha256": "94a088aa10142a75923c1183f30be1e8e51a3b485885afcda91dd58b7df47176",
-      "cliModel": null,
-      "argv": null
-    },
-    {
-      "name": "hunter-reliability",
-      "backend": "opencode",
-      "provider": "openai",
-      "model": "sonnet",
-      "modelSnapshot": "gpt-x",
-      "modelVariant": "high",
-      "effort": "xhigh",
-      "fallbackEfforts": null,
-      "effortApplied": true,
-      "tools": ["Read", "Grep", "Glob", "mcp__codegraph__codegraph_explore"],
-      "systemPromptSha256": "197d95844fc8c7603f1e87eeef8127efe249afc0361548e3dfb502d7983ccbf5",
-      "promptSha256": "94a088aa10142a75923c1183f30be1e8e51a3b485885afcda91dd58b7df47176",
-      "cliModel": null,
-      "argv": null
-    },
-    {
-      "name": "hunter-resilience",
-      "backend": "opencode",
-      "provider": "openai",
-      "model": "sonnet",
-      "modelSnapshot": "gpt-x",
-      "modelVariant": "high",
-      "effort": "xhigh",
-      "fallbackEfforts": null,
-      "effortApplied": true,
-      "tools": ["Read", "Grep", "Glob", "mcp__codegraph__codegraph_explore"],
-      "systemPromptSha256": "c7caae508135a03de10d5cdfd92893240913307ba4b503eb476f81c133ab2402",
-      "promptSha256": "94a088aa10142a75923c1183f30be1e8e51a3b485885afcda91dd58b7df47176",
-      "cliModel": null,
-      "argv": null
-    },
-    {
-      "name": "hunter-security",
-      "backend": "opencode",
-      "provider": "openai",
-      "model": "sonnet",
-      "modelSnapshot": "gpt-x",
-      "modelVariant": "high",
-      "effort": "xhigh",
-      "fallbackEfforts": null,
-      "effortApplied": true,
-      "tools": ["Read", "Grep", "Glob", "mcp__codegraph__codegraph_explore"],
-      "systemPromptSha256": "5eaf8812360217a8d09a7f8f61df12be7e4d506350206454b6ad31d0a3788581",
+      "systemPromptSha256": "d56b1f86f40bd36bd66e171e34894f6268482c5a4ea0cf60a72501a9d1f1ba0a",
       "promptSha256": "94a088aa10142a75923c1183f30be1e8e51a3b485885afcda91dd58b7df47176",
       "cliModel": null,
       "argv": null
@@ -92,7 +44,7 @@
       "fallbackEfforts": null,
       "effortApplied": false,
       "tools": ["Read", "Grep", "Glob", "mcp__codegraph__codegraph_explore"],
-      "systemPromptSha256": "c3185e34557d426675aef38940fc61ac0c318552c5856ea3e5572e09a0ec9601",
+      "systemPromptSha256": "52612c12687b851efde7002c0048ba5ed16a8213dd884651cba206af8e5bc484",
       "promptSha256": "82a74d242804c5b876f6441d3c560d8fa368b459357bb60f735c3ca550ddb8cf",
       "cliModel": null,
       "argv": null
@@ -115,55 +67,10 @@
     }
   ],
   "plan": {
-    "routeFingerprint": "fe1d505b1dd93a842fbb05c4b6e11de22e47f120915643985c49138e861e0f18",
+    "routeFingerprint": "e02ed9c8bb7fde0effdc43cf4a033ba11a2414785d94fc97e1274d3d8bffcda2",
     "steps": [
       {
-        "stepKey": "hunter-reliability",
-        "role": "hunter",
-        "logicalIdentity": "opencode:openai/gpt-x",
-        "routeFingerprint": "977476b70c9d0ee36a3d97d43d4bff162973a43523bb3e38c3df0b89cc59c50e",
-        "effort": "high",
-        "route": {
-          "backend": "opencode",
-          "provider": "openai",
-          "modelFamily": "gpt-x",
-          "modelSnapshot": "gpt-x",
-          "modelVariant": "high"
-        },
-        "fallbacks": null
-      },
-      {
-        "stepKey": "hunter-resilience",
-        "role": "hunter",
-        "logicalIdentity": "opencode:openai/gpt-x",
-        "routeFingerprint": "977476b70c9d0ee36a3d97d43d4bff162973a43523bb3e38c3df0b89cc59c50e",
-        "effort": "high",
-        "route": {
-          "backend": "opencode",
-          "provider": "openai",
-          "modelFamily": "gpt-x",
-          "modelSnapshot": "gpt-x",
-          "modelVariant": "high"
-        },
-        "fallbacks": null
-      },
-      {
-        "stepKey": "hunter-logic",
-        "role": "hunter",
-        "logicalIdentity": "opencode:openai/gpt-x",
-        "routeFingerprint": "977476b70c9d0ee36a3d97d43d4bff162973a43523bb3e38c3df0b89cc59c50e",
-        "effort": "high",
-        "route": {
-          "backend": "opencode",
-          "provider": "openai",
-          "modelFamily": "gpt-x",
-          "modelSnapshot": "gpt-x",
-          "modelVariant": "high"
-        },
-        "fallbacks": null
-      },
-      {
-        "stepKey": "hunter-security",
+        "stepKey": "hunter-general",
         "role": "hunter",
         "logicalIdentity": "opencode:openai/gpt-x",
         "routeFingerprint": "977476b70c9d0ee36a3d97d43d4bff162973a43523bb3e38c3df0b89cc59c50e",
@@ -233,33 +140,9 @@
       "tools": []
     },
     {
-      "name": "hunter-logic",
+      "name": "hunter-general",
       "model": "gpt-x",
-      "effort": "xhigh",
-      "effort_applied": true,
-      "variant": "high",
-      "tools": ["Read", "Grep", "Glob", "mcp__codegraph__codegraph_explore"]
-    },
-    {
-      "name": "hunter-reliability",
-      "model": "gpt-x",
-      "effort": "xhigh",
-      "effort_applied": true,
-      "variant": "high",
-      "tools": ["Read", "Grep", "Glob", "mcp__codegraph__codegraph_explore"]
-    },
-    {
-      "name": "hunter-resilience",
-      "model": "gpt-x",
-      "effort": "xhigh",
-      "effort_applied": true,
-      "variant": "high",
-      "tools": ["Read", "Grep", "Glob", "mcp__codegraph__codegraph_explore"]
-    },
-    {
-      "name": "hunter-security",
-      "model": "gpt-x",
-      "effort": "xhigh",
+      "effort": "high",
       "effort_applied": true,
       "variant": "high",
       "tools": ["Read", "Grep", "Glob", "mcp__codegraph__codegraph_explore"]

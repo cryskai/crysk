@@ -6,6 +6,7 @@ import {
   DEDUPE_LINK_MIN_TOKENS,
   DEDUPE_SYMBOL_LINE_WINDOW,
   type DedupeLoser,
+  groupEvidenceClass,
   mergeAndDedupe,
 } from "#review/dedupe";
 import type { DraftFinding } from "#review/drafts";
@@ -244,6 +245,7 @@ describe("pass 2 — cross-category collapse on path", () => {
       category: 5,
       symbol: undefined,
       claim: WEAKER_LENS_CLAIM,
+      hunter: "logic",
       dedupe_key: "src/upload.ts::5",
     });
     const { survivors, deduped } = mergeAndDedupe([a, b]);
@@ -370,6 +372,7 @@ describe("pass 2 — cross-category collapse on path", () => {
       id: "R2",
       line: 1 + DEDUPE_SYMBOL_LINE_WINDOW,
       category: 5,
+      hunter: "logic",
       dedupe_key: "src/upload.ts:abortUpload:5",
     });
     expect(mergeAndDedupe([a, atWindow]).survivors).toHaveLength(1);
@@ -377,9 +380,71 @@ describe("pass 2 — cross-category collapse on path", () => {
       id: "R3",
       line: 1 + DEDUPE_SYMBOL_LINE_WINDOW + 1,
       category: 5,
+      hunter: "logic",
       dedupe_key: "src/upload.ts:abortUpload:5",
     });
     expect(mergeAndDedupe([a, past]).survivors).toHaveLength(2);
+  });
+});
+
+describe("pass 2 — only drafts from different hunters collapse", () => {
+  // Pass 2 exists to merge one defect that several hunters each reported under
+  // their own category. A single hunter that writes two drafts with different
+  // dedupe_keys has already told the pipeline they are two findings: on the
+  // stored Martian 50 drafts every such fold (3 of 3 in the one-hunter arm, 11
+  // of 11 in the four-hunter arms) joined two distinct defects or one pattern at
+  // two sites, and two of them cost a known bug.
+  test("two drafts of one hunter on the same path stay two findings, even with the same claim", () => {
+    const a = draft({
+      id: "GEN-1",
+      hunter: "general",
+      line: 838,
+      dedupe_key: "p.py:get_item_key:15",
+    });
+    const b = draft({
+      id: "GEN-3",
+      hunter: "general",
+      line: 877,
+      dedupe_key: "p.py:get_result:15",
+    });
+    const { survivors, deduped } = mergeAndDedupe([a, b]);
+    expect(survivors.map((s) => s.line)).toEqual([838, 877]);
+    expect(deduped).toEqual([]);
+  });
+
+  test("one hunter's exact dedupe_key still folds in pass 1", () => {
+    const a = draft({ id: "GEN-1", hunter: "general", severity: "CRITICAL" });
+    const b = draft({ id: "GEN-2", hunter: "general" });
+    const { survivors, deduped } = mergeAndDedupe([a, b]);
+    expect(survivors).toHaveLength(1);
+    expect(deduped.map((d) => d.id)).toEqual(["GEN-2"]);
+  });
+
+  test("another hunter's duplicate still folds while the first hunter's two drafts both survive", () => {
+    const a = draft({
+      id: "GEN-1",
+      hunter: "general",
+      severity: "CRITICAL",
+      line: 40,
+      dedupe_key: "src/upload.ts:abortUpload:1",
+    });
+    const b = draft({
+      id: "GEN-2",
+      hunter: "general",
+      line: 60,
+      dedupe_key: "src/upload.ts:retry:1",
+    });
+    const c = draft({
+      id: "LOG-1",
+      hunter: "logic",
+      line: 41,
+      dedupe_key: "src/upload.ts:abortUpload:15",
+    });
+    const { survivors, deduped } = mergeAndDedupe([a, b, c]);
+    expect(survivors.map((s) => s.line)).toEqual([40, 60]);
+    expect(deduped.map((d) => [d.id, d.merged_into])).toEqual([
+      ["LOG-1", "F001"],
+    ]);
   });
 });
 
@@ -769,6 +834,7 @@ describe("#153 claim-similarity gate — the gate itself", () => {
         severity: "BLOCKER",
         proof_refs: ["b1"],
         category: 5,
+        hunter: "logic",
         dedupe_key: "src/upload.ts:abortUpload:5",
       });
       const c = draft({
@@ -807,6 +873,7 @@ describe("#153 claim-similarity gate — the gate itself", () => {
         severity: "BLOCKER",
         proof_refs: ["b1", "b2", "b3"],
         category: 5,
+        hunter: "logic",
         dedupe_key: "src/upload.ts:abortUpload:5",
       });
       const c = draft({
@@ -871,5 +938,82 @@ describe("#153 claim-similarity gate — the gate itself", () => {
     expect(claimSimilarity(a, b)).toBe(claimSimilarity(b, a));
     expect(claimSimilarity("", a)).toBe(0);
     expect(claimSimilarity("", "")).toBe(0);
+  });
+});
+
+// PR #610 R003: the refuter's admission reads the folded group, not the winner.
+describe("groupEvidenceClass", () => {
+  const loser = (
+    merged_into: string,
+    evidence_class: DraftFinding["evidence_class"],
+  ) => ({ merged_into, evidence_class });
+
+  test("a deterministic winner with nothing folded in is deterministic", () => {
+    expect(
+      groupEvidenceClass({ id: "F001", evidence_class: "deterministic" }, []),
+    ).toBe("deterministic");
+  });
+
+  test("a deterministic winner with only deterministic partners is deterministic", () => {
+    expect(
+      groupEvidenceClass({ id: "F001", evidence_class: "deterministic" }, [
+        loser("F001", "deterministic"),
+        loser("F002", "inferential"),
+      ]),
+    ).toBe("deterministic");
+  });
+
+  test("one folded partner that is not deterministic makes the group that class", () => {
+    expect(
+      groupEvidenceClass({ id: "F001", evidence_class: "deterministic" }, [
+        loser("F001", "deterministic"),
+        loser("F001", "insufficient"),
+      ]),
+    ).toBe("insufficient");
+  });
+
+  test("a winner that is not deterministic keeps its own class", () => {
+    expect(
+      groupEvidenceClass({ id: "F001", evidence_class: "inferential" }, [
+        loser("F001", "deterministic"),
+      ]),
+    ).toBe("inferential");
+  });
+
+  // End to end through mergeAndDedupe: the loser's `merged_into` is the final
+  // survivor id, which is what the pipeline hands this function.
+  test("reads a real fold: the survivor stays deterministic, the group does not", () => {
+    const base: DraftFinding = {
+      id: "REL-1",
+      category: 1,
+      path: "src/app.ts",
+      line: 10,
+      symbol: "run",
+      severity: "BLOCKER",
+      evidence_class: "deterministic",
+      causal_disposition: "introduced",
+      claim:
+        "the width value is scaled by the device pixel ratio twice along the " +
+        "cached branch, so the rendered element ends up at double its size",
+      proof_refs: ["src/app.ts:10", "src/app.ts:12"],
+      hunter: "reliability",
+      hops_used: 0,
+      hop_trail: [],
+      dedupe_key: "src/app.ts:run:1",
+    };
+    const { survivors, deduped } = mergeAndDedupe([
+      base,
+      {
+        ...base,
+        id: "RES-1",
+        hunter: "resilience",
+        evidence_class: "inferential",
+        proof_refs: ["src/app.ts:10"],
+      },
+    ]);
+    expect(survivors).toHaveLength(1);
+    const [survivor] = survivors as [DraftFinding];
+    expect(survivor.evidence_class).toBe("deterministic");
+    expect(groupEvidenceClass(survivor, deduped)).toBe("inferential");
   });
 });

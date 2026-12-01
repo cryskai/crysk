@@ -74,7 +74,7 @@ function resolveVersion(): string {
     // Ignore read errors
   }
 
-  return "0.12.0";
+  return "0.13.0";
 }
 
 // Bun file imports can emit "./name-hash.ext" in bundled npm builds.

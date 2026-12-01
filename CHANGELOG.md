@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-01
+
+### Changed
+
+- **One general hunter replaces the four default hunters.** A review now runs one hunter, `general` (`prompts/default/deep-review-general.md`), instead of the logic, reliability, resilience and security hunters. It sweeps every hunk for defects of any kind and follows each changed value to its callers, consumers and the equivalent existing code. Measured on the 50 pull requests of the Martian benchmark with the shipped prompt and the refuter change below, it trades recall for precision and cost: 42 of 66 high and critical defects against 49 for the four hunters, precision 49% against 34%, F1 46% against 42%, $0.47 against $1.45 a review at list prices (about 3 times cheaper), and 1.4 against 3.3 minutes per review (median). Dedupe, the refuter, consolidation, the materiality judge and the tiers are unchanged. On the `claude` profile it runs `claude:opus-latest` at `high`, the route it was measured on; on the `openai` profile it runs `opencode:openai/gpt-6.2-sol` at `high`, a choice made without a measurement, since no OpenAI run of it has been measured. A hunter added with `CRYSK_EXTRA_HUNTERS` keeps the profile's hunter route (Sonnet at `xhigh`, Terra at `xhigh`). The four old prompts are no longer shipped. Nothing you already have stops working: a `models.hunter.logic`, `hunter.reliability`, `hunter.resilience` or `hunter.security` role, and a leftover `deep-review-logic.md`, `deep-review-reliability.md`, `deep-review-resilience.md` or `deep-review-security.md` in a custom `agents_dir`, are accepted and ignored with one warning each, ending `is ignored: the general hunter replaced the logic, reliability, resilience and security hunters`. Set the general hunter's model with `models.hunter.general`. A custom `agents_dir` copied from an older default, with no `deep-review-general.md`, keeps working: the general hunter runs the bundled prompt, the directory's other prompts are used as before, and one warning says how to use your own (`<dir> has no deep-review-general.md: the general hunter runs the bundled prompt. ...`). To keep one of the old hunters, keep your own copy of its prompt in a custom `agents_dir` and name it with `CRYSK_EXTRA_HUNTERS=logic:deep-review-logic.md`. `crysk doctor` now probes the general hunter's route instead of the reliability hunter's.
+- **Deterministic severe findings skip the refuter.** A `BLOCKER` or `CRITICAL` finding is no longer sent to the refuter when it and every duplicate merged into it have `evidence_class: "deterministic"`: it keeps `refuter_verdict: "not_submitted"` and is `blocking` on the hunter's evidence, also on a run the pipeline ceiling cut short. Across seven Martian benchmark arms the refuter changed the outcome of 3 of 146 such findings and none of the three correctly, while its correct refutations were all of inferential findings, which are still checked. This removes about half of the refuter steps, roughly 13% of a review's cost. The bundled hunter prompt now says that a `deterministic` severe finding blocks on its evidence alone, and the refuter prompt says which findings reach it. On a re-review, such a finding re-found as pre-existing releases the earlier blocking finding at its spot, as a refuter-checked one did. On a run the pipeline ceiling cut short, such a finding now keeps `blocking` even though neither the refuter nor the materiality judge ran on it; before, it was demoted to advisory.
+- **The `openai` profile's refuter runs on `gpt-6.2-sol`.** It ran on `gpt-6.1-sol`, which GPT-6.2 Sol replaces. The other roles already run the newest Terra and Luna. To keep the previous model, set `models.refuter` to `opencode:openai/gpt-6.1-sol`.
+
+### Fixed
+
+- **Dedupe no longer merges two different findings from the same hunter.** Its second pass merges drafts that sit close together in one file and describe overlapping problems. It exists to merge one defect reported by several hunters, but it also merged one hunter's own distinct findings, and the merged one was not posted. With one general hunter this happened 3 times on the 50 pull requests of the Martian benchmark, all wrongly, and 2 of them lost a known bug. The second pass now merges a draft only into one from a different hunter. Two drafts with the same `dedupe_key` are still merged, from any hunter.
+- **A review whose hunters start in parallel is no longer rejected for a missing executable hash.** Each attempt re-read the claude binary (about 274 MB) to record its hash under a 100 ms limit, and when several hunters started together some lost that race, recorded no hash, and the run was rejected as an executable identity mismatch. Attempts now record the hash the executable check already verified, so nothing is read again.
+
 ## [0.12.0] - 2026-11-22
 
 ### Changed
@@ -1378,7 +1391,8 @@ above). `0.1.0` below was originally published as `v1.0.0`._
 - **Spend & Size Safety Gates**: Automated budget guards (`max-changed-lines`, `max-changed-files`, `budget-usd`) skipping oversized or cost-prohibitive PRs cleanly with explicit skip status annotations.
 - **CI Automated Scaffolding**: `pr-hero setup --ci` and `pr-hero ci init` commands generating byte-accurate `.github/workflows/pr-hero.yml` configurations, complemented by the `pr-hero-ci-setup` agent skill.
 
-[Unreleased]: https://github.com/cryskai/crysk/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/cryskai/crysk/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/cryskai/crysk/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/cryskai/crysk/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/cryskai/crysk/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/cryskai/crysk/compare/v0.9.0...v0.10.0
