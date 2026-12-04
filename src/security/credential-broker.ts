@@ -16,6 +16,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import type { CredentialKind } from "#model/provider-capabilities";
+import { SUPPORTED_OPENCODE_SERVER_VERSION } from "../transports/opencode-pins";
 import { recordExpiresAt, reviewCopyOfRecord } from "./oauth-providers";
 
 export type CredentialProjectionFile = {
@@ -296,6 +297,8 @@ export interface OpenCodeProjectionLayout {
   readonly xdgDataHome: string;
   readonly xdgConfigHome: string;
   readonly authFile: string;
+  readonly configPackageJson: string;
+  readonly configPackageLock: string;
   readonly directories: readonly string[];
   // Every path lstat must clear before the projection is handed over —
   // the tree itself plus the shared parent it was created under.
@@ -313,6 +316,9 @@ export function openCodeProjectionLayout(
   const opencodeConfigDir = path.join(xdgConfigHome, "opencode");
   const syntheticTmp = path.join(projectionRoot, "tmp");
   const authFile = path.join(opencodeDataDir, "auth.json");
+  const configNodeModules = path.join(opencodeConfigDir, "node_modules");
+  const configPackageJson = path.join(opencodeConfigDir, "package.json");
+  const configPackageLock = path.join(opencodeConfigDir, "package-lock.json");
   const directories = [
     projectionRoot,
     localDir,
@@ -320,6 +326,7 @@ export function openCodeProjectionLayout(
     opencodeDataDir,
     xdgConfigHome,
     opencodeConfigDir,
+    configNodeModules,
     syntheticTmp,
   ];
   return {
@@ -329,9 +336,47 @@ export function openCodeProjectionLayout(
     xdgDataHome,
     xdgConfigHome,
     authFile,
+    configPackageJson,
+    configPackageLock,
     directories,
-    guarded: [parentDir, ...directories, authFile],
+    guarded: [
+      parentDir,
+      ...directories,
+      authFile,
+      configPackageJson,
+      configPackageLock,
+    ],
   };
+}
+
+// #617/#618: an EMPTY `$XDG_CONFIG_HOME/opencode` makes OpenCode install
+// `@opencode-ai/plugin` into it, in-process (@npmcli/arborist on the server's
+// only thread), when the first session loads its config. On 1.18.30 that
+// install never finished: the server pinned one CPU at 100% and stopped
+// answering HTTP, every hunter "went silent" for the whole 150s budget, and
+// attempt 2 failed the health/doc qualification on the same wedged server —
+// on every provider, measured 2026-12-04. The projection is fresh on every
+// run, so every run paid it. OpenCode skips the install when the dir already
+// holds `node_modules/` (created with the layout's directories), a
+// `package.json`, and a `package-lock.json` whose root package depends on the
+// plugin; it compares neither versions nor node_modules contents
+// (packages/core/src/npm.ts, Npm.install). `--pure` never loads the plugin,
+// so nothing is lost by not installing it — and no npm code is fetched into a
+// process holding a credential.
+function writeOpenCodeConfigStub(layout: OpenCodeProjectionLayout): void {
+  const dependencies = {
+    "@opencode-ai/plugin": SUPPORTED_OPENCODE_SERVER_VERSION,
+  };
+  writeFileSync(
+    layout.configPackageJson,
+    `${JSON.stringify({ dependencies }, null, 2)}\n`,
+    { mode: 0o600 },
+  );
+  writeFileSync(
+    layout.configPackageLock,
+    `${JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies } } }, null, 2)}\n`,
+    { mode: 0o600 },
+  );
 }
 
 export interface OpenCodeAuthBrokerOptions {
@@ -490,6 +535,7 @@ function buildOpenCodeProjection(
   // platform's refresher, never by a review.
   const payload = `${JSON.stringify({ [provider]: record }, null, 2)}\n`;
   writeFileSync(layout.authFile, payload, { mode: 0o600 });
+  writeOpenCodeConfigStub(layout);
 
   // §6.1: lstat every guarded path — a pre-planted symlink anywhere in the
   // chain means the credential, or a directory the child writes into,
@@ -765,11 +811,15 @@ export class OpenCodeFreeBroker implements CredentialBroker {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
 
+    writeOpenCodeConfigStub(layout);
+
     // §6.1: lstat every guarded path EXCEPT the auth file, which does not
     // exist on this route by design. A pre-planted symlink anywhere in the
     // chain means a directory the child writes into landed outside our
     // control.
-    for (const component of [parentDir, ...layout.directories]) {
+    for (const component of layout.guarded.filter(
+      (guardedPath) => guardedPath !== layout.authFile,
+    )) {
       if (lstatSync(component).isSymbolicLink()) {
         rmSync(layout.syntheticHome, { recursive: true, force: true });
         throw new CredentialProjectionError("projection_layout_invalid");

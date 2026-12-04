@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -12,6 +19,7 @@ import {
   OpenCodeFreeBroker,
   openCodeProjectionLayout,
 } from "../../src/security/credential-broker";
+import { SUPPORTED_OPENCODE_SERVER_VERSION } from "../../src/transports/opencode-pins";
 
 // Obviously-fake tokens only — never a real credential value in a fixture.
 const FAKE_STORE = JSON.stringify({
@@ -956,6 +964,76 @@ describe("CredentialProjection.bucketScope", () => {
       expect(bucketWithScope).not.toBe(bucketWithoutScope);
     } finally {
       await base.destroy();
+    }
+  });
+});
+
+// #617/#618: an EMPTY `$XDG_CONFIG_HOME/opencode` makes OpenCode install
+// `@opencode-ai/plugin` in-process on the first session. On 1.18.30 that
+// install never finishes and pins the server's only thread, so every hunter
+// "goes silent". OpenCode skips the install when the config dir already holds
+// `node_modules/`, a `package.json`, and a `package-lock.json` whose root
+// package depends on the plugin (packages/core/src/npm.ts). Every projection
+// path must hand the child that pre-installed shape.
+function expectConfigStub(syntheticConfigHome: string) {
+  expect(
+    statSync(path.join(syntheticConfigHome, "node_modules")).isDirectory(),
+  ).toBe(true);
+  const pkg = JSON.parse(
+    readFileSync(path.join(syntheticConfigHome, "package.json"), "utf8"),
+  );
+  expect(pkg.dependencies).toEqual({
+    "@opencode-ai/plugin": SUPPORTED_OPENCODE_SERVER_VERSION,
+  });
+  const lock = JSON.parse(
+    readFileSync(path.join(syntheticConfigHome, "package-lock.json"), "utf8"),
+  );
+  expect(lock.packages[""].dependencies).toEqual({
+    "@opencode-ai/plugin": SUPPORTED_OPENCODE_SERVER_VERSION,
+  });
+}
+
+describe("#617 the projected OpenCode config dir is pre-installed", () => {
+  test("the OAuth projection carries the config stub", async () => {
+    const projection = await projectOpenCode();
+    try {
+      expectConfigStub(projection.syntheticConfigHome);
+    } finally {
+      await projection.destroy();
+    }
+  });
+
+  test("the free projection with a record carries the config stub", async () => {
+    const projection = await projectFree(
+      freeBroker("zai-coding-plan", async () => FAKE_OPENCODE_STORE),
+    );
+    try {
+      expectConfigStub(projection.syntheticConfigHome);
+    } finally {
+      await projection.destroy();
+    }
+  });
+
+  test("the free projection's empty tree carries the config stub", async () => {
+    const projection = await projectFree(
+      freeBroker("opencode", async () => {
+        throw new Error("no store");
+      }),
+    );
+    try {
+      expect(projection.files).toHaveLength(0);
+      expectConfigStub(projection.syntheticConfigHome);
+    } finally {
+      await projection.destroy();
+    }
+  });
+
+  test("the stub's paths are among the lstat-guarded layout paths", () => {
+    const layout = openCodeProjectionLayout("/tmp/root");
+    for (const name of ["node_modules", "package.json", "package-lock.json"]) {
+      expect(layout.guarded).toContain(
+        path.join(layout.syntheticConfigHome, name),
+      );
     }
   });
 });

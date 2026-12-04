@@ -103,6 +103,7 @@ describe("the registry's default opencode launcher (#149)", () => {
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         permission: { external_directory: "deny" },
       }),
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     });
   });
 
