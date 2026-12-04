@@ -1328,7 +1328,7 @@ describe("openCodeRoutingSdkCheck", () => {
     expect(
       openCodeRoutingSdkCheck({
         models: openCodeModels,
-        sdkVersion: "1.18.25",
+        sdkVersion: "1.19.6",
       }),
     ).toBeUndefined();
   });
@@ -1341,7 +1341,7 @@ describe("openCodeRoutingSdkCheck", () => {
       });
       expect(item?.severity).toBe("blocking");
       expect(item?.message).toContain("crysk upgrade --reconcile");
-      expect(item?.message).toContain("@opencode-ai/sdk@1.18.25");
+      expect(item?.message).toContain("@opencode-ai/sdk@1.19.6");
       expect(item?.message).toContain("~/.crysk/node_modules");
       expect(item?.message).not.toContain("undefined");
     }
@@ -1354,7 +1354,7 @@ describe("openCodeRoutingSdkCheck", () => {
     });
     expect(item?.severity).toBe("blocking");
     expect(item?.message).toContain("1.18.26");
-    expect(item?.message).toContain("1.18.25");
+    expect(item?.message).toContain("1.19.6");
     expect(item?.message).toContain("crysk upgrade --reconcile");
   });
 });

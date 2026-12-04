@@ -200,7 +200,7 @@ beforeEach(async () => {
     tmpDir,
     "opencode",
     Buffer.from(
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "1.18.30"\n  exit 0\nfi\nexit 0\n',
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "1.19.6"\n  exit 0\nfi\nexit 0\n',
     ),
   );
   await writeFile(path.join(tmpDir, "system.md"), "system");

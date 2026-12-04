@@ -73,7 +73,7 @@
     "check": "biome check src test benchmarks"
   },
   "dependencies": {
-    "@opencode-ai/sdk": "1.18.25",
+    "@opencode-ai/sdk": "1.19.6",
     "libsodium-wrappers": "0.8.4"
   },
   "devDependencies": {

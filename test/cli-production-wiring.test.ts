@@ -62,7 +62,7 @@ async function writeExecutable(
   const filePath = path.join(dir, name);
   const script =
     name === "opencode" && body === "opencode"
-      ? `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "1.18.30"\n  exit 0\nfi\nexit 0\n`
+      ? `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "1.19.6"\n  exit 0\nfi\nexit 0\n`
       : body.startsWith("#!")
         ? body
         : `#!/bin/sh\n${body}\n`;
@@ -957,7 +957,7 @@ describe("an OpenCode effort is checked against the model's variants before the 
         [
           "#!/bin/sh",
           `echo "$*" >> "${log}"`,
-          'if [ "$1" = "--version" ]; then echo "1.18.30"; exit 0; fi',
+          'if [ "$1" = "--version" ]; then echo "1.19.6"; exit 0; fi',
           `if [ "$1" = "models" ] && [ "$2" = "openai" ]; then cat "${listing}"; exit 0; fi`,
           `if [ "$1" = "models" ] && [ "$2" = "opencode" ]; then cat "${freeListing}"; exit 0; fi`,
           'if [ "$1" = "models" ]; then echo "Provider not found: $2" >&2; exit 1; fi',
