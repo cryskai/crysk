@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **The supported OpenCode is now 1.19.6, with `@opencode-ai/sdk` 1.19.6.** The pin was OpenCode 1.18.30 with SDK 1.18.25. A local OpenCode other than 1.19.6 is now refused: run `crysk upgrade` (or reinstall OpenCode 1.19.6). CI installs it automatically. The consumed OpenAPI contract digest is unchanged: 1.19.6 differs from 1.18.30 only by an additive optional `reasoning_options` field.
+- **The supported OpenCode is now 1.19.6, with `@opencode-ai/sdk` 1.19.6.** The pin was OpenCode 1.18.30 with SDK 1.18.25. A local OpenCode other than 1.19.6 is now refused: install OpenCode 1.19.6 (`curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6`) and run `crysk upgrade` to move the SDK. CI installs both automatically. The HTTP contract Crysk consumes is unchanged: the 1.19.6 server's consumed-contract digest equals 1.18.30's.
 
 ### Fixed
 
-- **A review on an OpenCode route no longer hangs when the server starts its first session** (#617, #618). With an empty OpenCode config directory, or a reviewed repository that has its own `.opencode/`, OpenCode installs `@opencode-ai/plugin` in-process on the first session. On 1.18.30 that install never finished: the server stopped answering HTTP and every hunter went silent until the budget ran out. The server now starts with a pre-installed config, so that install never runs, and it ignores the reviewed repository's `.opencode/` directory (`OPENCODE_DISABLE_PROJECT_CONFIG=1`).
+- **A review on an OpenCode route no longer hangs when the server starts its first session** (#617, #618). With an empty OpenCode config directory, or a reviewed repository that has its own `.opencode/`, OpenCode installs `@opencode-ai/plugin` in-process on the first session. On 1.18.30 that install never finished: the server stopped answering HTTP and every hunter went silent until the budget ran out. The server now starts with a pre-installed config, so that install never runs, and it ignores the reviewed repository's own OpenCode configuration (`OPENCODE_DISABLE_PROJECT_CONFIG=1`): its `.opencode/` directory, `opencode.json` and the `AGENTS.md`/`CLAUDE.md` instructions OpenCode would otherwise load. A reviewed repository no longer configures the process that holds the review's credential, as on the Claude route.
 
 ## [0.13.0] - 2026-12-01
 

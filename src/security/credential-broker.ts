@@ -534,8 +534,10 @@ function buildOpenCodeProjection(
   // spend the stored chain for nothing. The login is renewed by the Crysk
   // platform's refresher, never by a review.
   const payload = `${JSON.stringify({ [provider]: record }, null, 2)}\n`;
-  writeFileSync(layout.authFile, payload, { mode: 0o600 });
+  // The stub first: it holds no secret, so if writing it fails nothing
+  // sensitive is left behind in a tree no one will destroy.
   writeOpenCodeConfigStub(layout);
+  writeFileSync(layout.authFile, payload, { mode: 0o600 });
 
   // §6.1: lstat every guarded path — a pre-planted symlink anywhere in the
   // chain means the credential, or a directory the child writes into,
