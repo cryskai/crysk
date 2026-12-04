@@ -264,6 +264,22 @@ export type FailureCredential =
   | ClaudeFailureCredential
   | OpenCodeFailureCredential;
 
+// Why an OpenCode step produced nothing usable, when the transport can tell. It is the
+// transport's own observation of the server and the provider, never parsed from text, and
+// it is NOT a TransportFailureCause: it travels only as the one-line
+// TransportOutcome.failureDetail (opencodeFailureDetail in the transport), so the retry
+// policy, which reads the cause and the witness, behaves exactly as it did before.
+//
+//   server_unresponsive  its HTTP endpoints stopped answering (the wedge)
+//   server_exited        the launched process exited on its own during the step
+//   provider_retrying    the session's last status was a provider retry
+//   provider_quiet       the server answered, nothing was retrying, and no content came
+export type OpenCodeFailureCause =
+  | "server_unresponsive"
+  | "server_exited"
+  | "provider_retrying"
+  | "provider_quiet";
+
 export type TransportFailureCause =
   | "auth_invalid"
   | "quota_exhausted"

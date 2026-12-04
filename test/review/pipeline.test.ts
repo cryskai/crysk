@@ -3185,6 +3185,98 @@ describe("failure reasons on progress events (#314)", () => {
     expect(byHunter.get("reliability")).not.toHaveProperty("reason");
   });
 
+  // The OpenCode silence tripwire ends every cause with the SAME last stderr line, so the
+  // transport's own one-line explanation (failureDetail) has to win over it.
+  const SILENCE_LINE =
+    "[pr-hero] opencode sdk: the provider stream delivered no content event for the whole quiet-round budget; the answer is incomplete";
+
+  test("a failed hunter step's failureDetail wins over its stderrTail's last line", async () => {
+    const runner = new FakeStepRunner({
+      "hunter-reliability": (spec) => ok(spec, emptyDraft()),
+      "hunter-resilience": (spec) => ({
+        ...failed(spec),
+        stderrTail: SILENCE_LINE,
+        failureDetail: "OpenCode server stopped responding to HTTP requests",
+      }),
+    });
+    const events: PipelineProgressEvent[] = [];
+    await runPipeline(await makeInput(), {
+      runner,
+      onProgress: (event) => events.push(event),
+    });
+    const resilience = finishedHunters(events).find(
+      (e) => e.hunter === "resilience",
+    );
+    expect(resilience?.reason).toBe(
+      "OpenCode server stopped responding to HTTP requests",
+    );
+  });
+
+  test("a failureDetail passes the same redaction and cap as the witness", async () => {
+    const runner = new FakeStepRunner({
+      "hunter-reliability": (spec) => ok(spec, emptyDraft()),
+      "hunter-resilience": (spec) => ({
+        ...failed(spec),
+        stderrTail: SILENCE_LINE,
+        failureDetail: `provider kept retrying: Bearer abcdef0123456789detailsecret ${"x".repeat(300)}`,
+      }),
+    });
+    const events: PipelineProgressEvent[] = [];
+    await runPipeline(await makeInput(), {
+      runner,
+      onProgress: (event) => events.push(event),
+    });
+    const reason = finishedHunters(events).find(
+      (e) => e.hunter === "resilience",
+    )?.reason;
+    expect(reason).not.toContain("abcdef0123456789detailsecret");
+    expect(reason).toHaveLength(160);
+  });
+
+  test("a failureDetail that cleans to nothing falls back to the witness line", async () => {
+    const runner = new FakeStepRunner({
+      "hunter-reliability": (spec) => ok(spec, emptyDraft()),
+      "hunter-resilience": (spec) => ({
+        ...failed(spec),
+        stderrTail: SPAWN_FAILED,
+        failureDetail: "  \n ",
+      }),
+    });
+    const events: PipelineProgressEvent[] = [];
+    await runPipeline(await makeInput(), {
+      runner,
+      onProgress: (event) => events.push(event),
+    });
+    expect(
+      finishedHunters(events).find((e) => e.hunter === "resilience")?.reason,
+    ).toBe("spawn failed: E2BIG: argument list too long; no child started");
+  });
+
+  test("a failed summarizer step's failureDetail wins over its stderrTail too", async () => {
+    const input = await makeInput({
+      summarizer: { promptPath: BUNDLED_SUMMARIZER_PROMPT },
+    });
+    const runner = new FakeStepRunner({
+      ...HUNTERS_OK,
+      summarizer: (spec) => ({
+        ...failed(spec),
+        stderrTail: SILENCE_LINE,
+        failureDetail: "OpenCode server exited during the step",
+      }),
+    });
+    const events: PipelineProgressEvent[] = [];
+    await runPipeline(input, {
+      runner,
+      onProgress: (event) => events.push(event),
+    });
+    expect(events).toContainEqual({
+      kind: "summarizer-finished",
+      ok: false,
+      durationMs: expect.any(Number),
+      reason: "OpenCode server exited during the step",
+    });
+  });
+
   test("a failed step with an empty stderrTail emits no reason key at all", async () => {
     const runner = new FakeStepRunner({
       "hunter-reliability": (spec) => ok(spec, emptyDraft()),

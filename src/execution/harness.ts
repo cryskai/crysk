@@ -609,6 +609,15 @@ async function writeAttemptLog(
             `${rejection.label}: ${redactEvidenceText(redactDiagnostic(rejection.message)).replace(/\s+/g, " ")}`,
           ]
         : []),
+      // The transport's own one-line explanation of a failed attempt (an
+      // OpenCode server that stopped responding, a provider still retrying).
+      // StepResult carries only the FINAL attempt's detail, so without this
+      // line the cause of an earlier attempt was visible nowhere.
+      ...(outcome.failureDetail !== undefined
+        ? [
+            `failure_detail: ${redactEvidenceText(redactDiagnostic(outcome.failureDetail)).replace(/\s+/g, " ")}`,
+          ]
+        : []),
       ...(outcome.toolInvocations !== undefined
         ? [`tool_invocations: ${outcome.toolInvocations}`]
         : []),

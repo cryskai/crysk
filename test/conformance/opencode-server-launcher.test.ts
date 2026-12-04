@@ -20,6 +20,8 @@ interface FakeServer {
   argv: () => string[];
   env: () => Record<string, string> | undefined;
   emit: (line: string) => void;
+  // Bytes the server writes to its stderr (its `--print-logs` output).
+  emitErr: (text: string) => void;
   killFn: (pid: number, signal?: string | number) => void;
   stdoutPulls: () => number;
   stderrRead: () => boolean;
@@ -32,6 +34,8 @@ function fakeServer(options: { pid?: number } = {}): FakeServer {
   let env: Record<string, string> | undefined;
   let push!: (chunk: string) => void;
   let closeOut!: () => void;
+  let pushErr!: (chunk: string) => void;
+  let closeErr!: () => void;
   const signals: Array<string | number | undefined> = [];
   let releaseExit!: (code: number) => void;
   const exited = new Promise<number>((resolve) => {
@@ -69,7 +73,14 @@ function fakeServer(options: { pid?: number } = {}): FakeServer {
       stderr: new ReadableStream<Uint8Array>({
         start(c) {
           stderrRead = true;
-          c.close();
+          pushErr = (chunk) => c.enqueue(encoder.encode(chunk));
+          closeErr = () => {
+            try {
+              c.close();
+            } catch {
+              // already closed
+            }
+          };
         },
       }),
       exited,
@@ -87,9 +98,11 @@ function fakeServer(options: { pid?: number } = {}): FakeServer {
     stdoutPulls: () => pulls,
     stderrRead: () => stderrRead,
     emit: (line) => push(line),
+    emitErr: (text) => pushErr(text),
     signals: () => signals,
     finish: (code) => {
       closeOut();
+      closeErr();
       releaseExit(code);
     },
   };
@@ -486,6 +499,122 @@ describe("launchOpenCodeServer", () => {
     await server.close();
   });
 
+  // A wedged 1.18.30 server wrote nothing but its listening line, so a failed attempt's
+  // log had nothing to say about the server. With the log on stderr the handle keeps a
+  // tail of it. Evidence only: nothing reads it to decide anything.
+  test("asks the server to print its INFO log to stderr", async () => {
+    const fake = fakeServer();
+    const pending = launchOpenCodeServer({
+      verifiedBinaryPath: BIN,
+      env: {},
+      spawnFn: fake.spawnFn,
+      killFn: fake.killFn,
+    });
+    fake.emit(LISTENING);
+    const server = await pending;
+    const argv = fake.argv();
+    expect(argv).toContain("--print-logs");
+    const level = argv.indexOf("--log-level");
+    expect(level).toBeGreaterThan(0);
+    expect(argv[level + 1]).toBe("INFO");
+    // The flags are additive: the isolation and port flags are still there.
+    expect(argv).toContain("--pure");
+    expect(argv[argv.indexOf("--port") + 1]).toBe("0");
+    fake.finish(0);
+    await server.close();
+  });
+
+  test("keeps only the most recent whole lines of the server's stderr", async () => {
+    const fake = fakeServer();
+    const pending = launchOpenCodeServer({
+      verifiedBinaryPath: BIN,
+      env: {},
+      spawnFn: fake.spawnFn,
+      killFn: fake.killFn,
+    });
+    fake.emit(LISTENING);
+    const server = await pending;
+
+    // 400 lines of ~100 bytes: ~40 KiB through a 16 KiB ring.
+    const pad = "p".repeat(90);
+    for (let i = 0; i < 400; i += 1) {
+      fake.emitErr(`line-${String(i).padStart(4, "0")} ${pad}\n`);
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    const log = server.recentLog?.() ?? "";
+    const lines = log.split("\n");
+    expect(Buffer.byteLength(log)).toBeLessThanOrEqual(16 * 1024);
+    expect(Buffer.byteLength(log)).toBeGreaterThan(8 * 1024);
+    // The newest line survives and the oldest is gone.
+    expect(lines.at(-1)).toStartWith("line-0399 ");
+    expect(log).not.toContain("line-0000 ");
+    // Line-trimmed: the first retained line is whole, never a fragment.
+    expect(lines[0]).toMatch(/^line-\d{4} p{90}$/);
+    // Consecutive: nothing in the middle was dropped.
+    const numbers = lines.map((l) => Number(l.slice(5, 9)));
+    for (let i = 1; i < numbers.length; i += 1) {
+      expect(numbers[i]).toBe((numbers[i - 1] ?? 0) + 1);
+    }
+    fake.finish(0);
+    await server.close();
+  });
+
+  test("a line split across chunks is joined, and a half-written last line is kept", async () => {
+    const fake = fakeServer();
+    const pending = launchOpenCodeServer({
+      verifiedBinaryPath: BIN,
+      env: {},
+      spawnFn: fake.spawnFn,
+      killFn: fake.killFn,
+    });
+    fake.emit(LISTENING);
+    const server = await pending;
+    fake.emitErr("level=INFO message=lo");
+    fake.emitErr("ading\nlevel=ERROR message=boom");
+    await new Promise((r) => setTimeout(r, 10));
+    // The server died mid-line: its last words are still evidence.
+    expect(server.recentLog?.()).toBe(
+      "level=INFO message=loading\nlevel=ERROR message=boom",
+    );
+    fake.finish(0);
+    await server.close();
+  });
+
+  // `reaped` flips on ANY exit, and our own TERM makes the process exit too: a server we
+  // stopped on purpose must never read as one that died under a step.
+  test("exitedUnexpectedly is true for a crash and false for our own close", async () => {
+    const crashed = fakeServer();
+    const crashPending = launchOpenCodeServer({
+      verifiedBinaryPath: BIN,
+      env: {},
+      spawnFn: crashed.spawnFn,
+      killFn: crashed.killFn,
+    });
+    crashed.emit(LISTENING);
+    const crashedServer = await crashPending;
+    expect(crashedServer.exitedUnexpectedly?.()).toBe(false);
+    crashed.finish(1);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(crashedServer.exitedUnexpectedly?.()).toBe(true);
+
+    const closed = fakeServer();
+    const closedPending = launchOpenCodeServer({
+      verifiedBinaryPath: BIN,
+      env: {},
+      spawnFn: closed.spawnFn,
+      killFn: (_pid, signal) => {
+        closed.signals().push(signal);
+        // The TERM we sent is what ends the process.
+        closed.finish(0);
+      },
+    });
+    closed.emit(LISTENING);
+    const closedServer = await closedPending;
+    await closedServer.close();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(closedServer.exitedUnexpectedly?.()).toBe(false);
+  });
+
   test("close escalates TERM then KILL and is idempotent", async () => {
     const fake = fakeServer();
     const pending = launchOpenCodeServer({
@@ -629,6 +758,30 @@ describe("projected server launch (#149)", () => {
         },
       }),
     });
+  });
+
+  // launchProjectedOpenCodeServer builds a FRESH handle, so a field it forgets to copy is
+  // lost in the one codepath production runs while every direct test still sees it.
+  test("the projected handle carries the log and exit accessors", async () => {
+    const fake = fakeServer();
+    const proj = fakeBroker();
+    const pending = launchProjectedOpenCodeServer({
+      verifiedBinaryPath: BIN,
+      broker: proj.broker,
+      credentialKind: "opencode_chatgpt_oauth",
+      baseEnv: { PATH: "/usr/bin" },
+      spawnFn: fake.spawnFn,
+      killFn: fake.killFn,
+    });
+    fake.emit(LISTENING);
+    const server = await pending;
+    fake.emitErr("level=INFO message=hello\n");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(server.recentLog?.()).toBe("level=INFO message=hello");
+    expect(server.exitedUnexpectedly?.()).toBe(false);
+    fake.finish(1);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(server.exitedUnexpectedly?.()).toBe(true);
   });
 
   test("the projection wins over an allowlisted key of the same name", () => {

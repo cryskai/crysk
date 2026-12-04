@@ -564,6 +564,19 @@ export function stepFailureReason(witness: string): string | undefined {
     : `${last.slice(0, FAILURE_REASON_MAX_CHARS - 1)}…`;
 }
 
+// The reason a failed step's progress event carries. The transport's own one-line
+// explanation (StepResult.failureDetail, e.g. "OpenCode server stopped responding...")
+// wins over the last stderr line: that line is whatever the witness ended with, and for an
+// OpenCode silence it is the generic "provider stream delivered no content" for every
+// cause alike. It goes through the same redaction and cap as the witness (failureDetailOf),
+// and a step with no detail, or one that cleans to nothing, keeps the witness line it had.
+function stepResultReason(result: StepResult): string | undefined {
+  return (
+    failureDetailOf(result.failureDetail) ??
+    stepFailureReason(result.stderrTail)
+  );
+}
+
 // A runner rejection carries its reason in the error, not in a StepResult.
 function rejectionReason(error: unknown): string | undefined {
   return stepFailureReason(
@@ -2166,7 +2179,7 @@ async function execute(
           durationMs: Date.now() - startedAt,
           ...(result.status === "ok"
             ? {}
-            : failureReasonField(stepFailureReason(result.stderrTail))),
+            : failureReasonField(stepResultReason(result))),
         });
       },
       (error) => {
@@ -2298,7 +2311,7 @@ async function execute(
             ...(drafts === undefined ? {} : { drafts }),
             ...(result.status === "ok"
               ? {}
-              : failureReasonField(stepFailureReason(result.stderrTail))),
+              : failureReasonField(stepResultReason(result))),
           });
         },
         (error) =>

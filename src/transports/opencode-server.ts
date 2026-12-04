@@ -39,11 +39,72 @@ const DEFAULT_KILL_REAP_MS = 2_000;
 // A piped stream nobody reads is a time bomb: the OS pipe buffer fills at
 // ~64 KiB and the child BLOCKS in write(), stalling the whole server with no
 // signal to the caller. Both pipes therefore keep a reader for the child's
-// entire life, not just for startup.
-async function drainToNowhere(stream: unknown): Promise<void> {
+// entire life, not just for startup. stdout is read by the startup loop in
+// launchOpenCodeServer; stderr is read by `drainIntoRing` below, which keeps
+// the most recent lines instead of discarding them.
+
+// How much of the server's stderr the handle remembers. The server runs with
+// `--print-logs`, so a long review streams INFO lines for its whole life; only
+// the TAIL is evidence (what the server said last before it went quiet), and
+// the cap keeps the memory of a server that outlives many hunters bounded.
+const SERVER_LOG_RING_BYTES = 16 * 1024;
+
+// The most recent whole lines of a stream, capped in bytes. Line-trimmed: it
+// evicts the oldest line first, so a snapshot never starts mid-line (the one
+// exception is a single line longer than the cap, which keeps its own tail
+// because there is nothing older to evict). The unfinished trailing fragment
+// is held apart until its newline lands, and still appears in a snapshot so a
+// server that died mid-line leaves its last words.
+class LogTailRing {
+  private readonly lines: string[] = [];
+  private bytes = 0;
+  private partial = "";
+
+  constructor(private readonly maxBytes: number) {}
+
+  write(text: string): void {
+    const pieces = (this.partial + text).split("\n");
+    this.partial = pieces.pop() ?? "";
+    for (const line of pieces) {
+      this.lines.push(line);
+      this.bytes += Buffer.byteLength(line) + 1;
+    }
+    while (this.bytes > this.maxBytes && this.lines.length > 1) {
+      const dropped = this.lines.shift() ?? "";
+      this.bytes -= Buffer.byteLength(dropped) + 1;
+    }
+    // A lone line over the cap, or a fragment that never ends: keep its tail.
+    if (this.partial.length > this.maxBytes) {
+      this.partial = this.partial.slice(-this.maxBytes);
+    }
+    const only = this.lines[0];
+    if (
+      this.lines.length === 1 &&
+      only !== undefined &&
+      only.length > this.maxBytes
+    ) {
+      this.lines[0] = only.slice(-this.maxBytes);
+      this.bytes = Buffer.byteLength(this.lines[0]) + 1;
+    }
+  }
+
+  snapshot(): string {
+    const all =
+      this.partial.length > 0 ? [...this.lines, this.partial] : this.lines;
+    return all.join("\n");
+  }
+}
+
+// Reads the child's stderr for its whole life into a ring. The reader never
+// stops while the pipe is open, so the child can never block in write().
+async function drainIntoRing(
+  stream: unknown,
+  ring: LogTailRing,
+): Promise<void> {
+  const decoder = new TextDecoder();
   try {
-    for await (const _chunk of stream as AsyncIterable<Uint8Array>) {
-      // Discarded on purpose — the point is to keep the pipe empty.
+    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+      ring.write(decoder.decode(chunk, { stream: true }));
     }
   } catch {
     // A closed or errored pipe needs no draining.
@@ -69,6 +130,20 @@ export interface OpenCodeServerHandle {
   // launcher can never satisfy a non-empty ask requirement, so an absent
   // field is exactly as safe as one that is present and empty.
   readonly gatewayAsk?: readonly string[];
+  // The most recent lines the server wrote to stderr (it runs with
+  // `--print-logs`, see openCodeServerArgv), as one string. EVIDENCE for a
+  // failed attempt's log and never classification input: the log of a wedged
+  // server stops at its last normal line and does not name the cause.
+  //
+  // Optional for the same reason as `gatewayAsk` above (bare `{url, pid,
+  // close}` fakes), and for the same copy rule: launchProjectedOpenCodeServer
+  // builds a FRESH handle, so a field it forgets is lost in production only.
+  readonly recentLog?: () => string;
+  // Whether the process exited WITHOUT this handle's close() having been asked
+  // for. `reaped` alone cannot say it: our own TERM makes the process exit
+  // too, and a server we stopped on purpose is not a server that died under a
+  // step. Optional and copied exactly like `recentLog`.
+  readonly exitedUnexpectedly?: () => boolean;
   close(): Promise<void>;
 }
 
@@ -131,6 +206,14 @@ export function openCodeServerArgv(
     // Ephemeral, always. The URL is read back from stdout.
     "--port",
     "0",
+    // Evidence only. A wedged server writes nothing else: 1.18.30 stuck in
+    // its startup left its stdout and stderr at the listening line, so the
+    // attempt log had nothing to say about WHY. With its log on stderr the
+    // handle keeps a tail of it for a failed attempt's diagnostics. Nothing
+    // reads this output to decide anything (see OpenCodeServerHandle.recentLog).
+    "--print-logs",
+    "--log-level",
+    "INFO",
   ];
 }
 
@@ -247,17 +330,23 @@ export async function launchOpenCodeServer(
 
   // stderr is never parsed, so it is drained from the very first byte. It was
   // piped and then never read at all, which is the same pipe-full stall as
-  // stdout with none of the startup logic to disguise it.
-  void drainToNowhere(proc.stderr);
+  // stdout with none of the startup logic to disguise it. It now lands in a
+  // bounded ring rather than nowhere: see OpenCodeServerHandle.recentLog.
+  const logRing = new LogTailRing(SERVER_LOG_RING_BYTES);
+  void drainIntoRing(proc.stderr, logRing);
 
   // Memoized, not a boolean early return: a second caller (the projected
   // wrapper after a startup failure already closed the server) must await the
   // SAME stop, or it destroys the projection while the server is still alive.
   let reaped = false;
+  let exitedOnItsOwn = false;
+  let stopping: Promise<void> | undefined;
   void proc.exited.then(() => {
     reaped = true;
+    // `stopping` is assigned synchronously by the first close(), so an exit
+    // seen while it is still unset is one nobody asked for.
+    if (stopping === undefined) exitedOnItsOwn = true;
   });
-  let stopping: Promise<void> | undefined;
   const close = (): Promise<void> => {
     stopping ??= stop();
     return stopping;
@@ -378,7 +467,14 @@ export async function launchOpenCodeServer(
     })();
   });
 
-  return { url, pid: proc.pid, gatewayAsk: attestedGatewayAsk, close };
+  return {
+    url,
+    pid: proc.pid,
+    gatewayAsk: attestedGatewayAsk,
+    recentLog: () => logRing.snapshot(),
+    exitedUnexpectedly: () => exitedOnItsOwn,
+    close,
+  };
 }
 
 // #149: the environment the server may inherit from pr-hero's own process.
@@ -527,6 +623,10 @@ export async function launchProjectedOpenCodeServer(
     // `gatewayAsk` here would empty the attestation `createSession` reads
     // in the ONE codepath production actually runs.
     gatewayAsk: handle.gatewayAsk,
+    // Same rule for the diagnostics accessors: dropped here, they are absent
+    // in the one codepath production runs and present in every direct test.
+    recentLog: handle.recentLog,
+    exitedUnexpectedly: handle.exitedUnexpectedly,
     close,
   };
 }

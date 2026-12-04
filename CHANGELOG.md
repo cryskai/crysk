@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A failed OpenCode step now says why.** When a hunter's OpenCode attempt ends with nothing, its reason names the cause instead of the same "provider stream delivered no content" line for all of them: the server stopped responding (`/session/status` or the health check never answered, including a session that fails qualification), the server process exited, the provider kept retrying (with its own message), or the provider stayed quiet. The reason shows in the terminal progress and in the failure detail the CI record carries for each hunter. The server now runs with `--print-logs --log-level INFO`, and the failed attempt's log keeps the tail of the server's own log under `--- opencode server log (tail) ---`. Retries, outcome kinds and failure classification are unchanged.
+
 ## [0.13.0] - 2026-12-01
 
 ### Changed
