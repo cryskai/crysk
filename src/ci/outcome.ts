@@ -25,6 +25,7 @@ import { commandHint, MARKER_OPEN, matchMarkerPrefix } from "../brand";
 import type {
   ClaudeFailureCredential,
   FailureCredential,
+  OpenCodeFailureCause,
   OpenCodeFailureCredential,
   TransportFailureCause,
 } from "../execution/contracts";
@@ -358,6 +359,12 @@ export interface HunterFailureRecord {
   // Claude route, CRYSK_OPENCODE_<P>_API_KEY or _OAUTH for an OpenCode one), so a
   // credential or quota failure can name which one to replace or top up.
   credential?: FailureCredential;
+  // Why an OpenCode step produced nothing, when its transport diagnosed it (see
+  // knownOpenCodeFailureCause). A CLOSED set, because the publisher picks the fix by it and
+  // the detail's wording must stay free to change; OPTIONAL and additive, because every
+  // record written before it, and every Claude hunter, has none, and those render exactly
+  // as they always did.
+  opencode_cause?: OpenCodeFailureCause;
 }
 
 // Every TransportFailureCause, as a runtime lookup the record reader can check a
@@ -381,6 +388,29 @@ const TRANSPORT_CAUSE_LOOKUP = {
   runtime_unavailable: true,
   remote_abort_unconfirmed: true,
 } satisfies Record<TransportFailureCause, true>;
+
+// Every OpenCodeFailureCause, as a runtime lookup (tied to the union by `satisfies`, like
+// the list above: this file cannot import the runtime list from execution/contracts).
+// `Object.hasOwn` below keeps a name like `constructor` from passing as a member.
+const OPENCODE_CAUSE_LOOKUP = {
+  server_unresponsive: true,
+  server_exited: true,
+  provider_retrying: true,
+  provider_quiet: true,
+} satisfies Record<OpenCodeFailureCause, true>;
+
+// The OpenCode cause when it is one of the four, otherwise undefined. Unlike a transport
+// cause, a value outside the set is DROPPED by the reader rather than refusing the record:
+// the field only picks the wording of a fix, so a wider writer (a later release's cause)
+// must leave the publisher with today's generic text, not with no outcome at all.
+export function knownOpenCodeFailureCause(
+  value: unknown,
+): OpenCodeFailureCause | undefined {
+  return typeof value === "string" &&
+    Object.hasOwn(OPENCODE_CAUSE_LOOKUP, value)
+    ? (value as OpenCodeFailureCause)
+    : undefined;
+}
 
 // The cause when it is a transport cause, otherwise undefined.
 export function knownTransportCause(
@@ -749,11 +779,12 @@ function parseUnsettledStatus(value: unknown): UnsettledStatus | undefined {
   return { state, description };
 }
 
-// The per-hunter entries of a hunters-failed record. Each entry carries only the five
+// The per-hunter entries of a hunters-failed record. Each entry carries only the six
 // keys, and each value is checked: a cause against the transport vocabulary, a provider
 // and a model against their safe-string patterns, a detail as one short plain line, a
 // credential against the two secret names. An empty list is refused, since the writer
-// never writes one.
+// never writes one. The OpenCode cause is the one lenient key: a value outside its set is
+// dropped from the entry (see knownOpenCodeFailureCause).
 function parseHunterFailures(
   value: unknown,
 ): HunterFailureRecord[] | undefined {
@@ -783,6 +814,9 @@ function parseHunterFailures(
         const credential = knownFailureCredential(field);
         if (credential === undefined) return undefined;
         failure.credential = credential;
+      } else if (key === "opencode_cause") {
+        const opencodeCause = knownOpenCodeFailureCause(field);
+        if (opencodeCause !== undefined) failure.opencode_cause = opencodeCause;
       } else {
         return undefined;
       }
@@ -1453,6 +1487,18 @@ const GITHUB_SERVER: CatalogVariant = {
   annotationFix: "re-run the workflow once GitHub is serving requests again",
 };
 
+// The fix when the OpenCode server itself failed (it stopped answering, or its process
+// exited): one re-run, because a server that failed once may start cleanly, then a report. A
+// server that fails again is a defect in Crysk or its OpenCode, and the latest release may
+// already carry the fix, so updating comes before the issue.
+const OPENCODE_SERVER_FAILED_FIXES = [
+  "Re-run the failed jobs once:",
+  RERUN_FAILED,
+  "If it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with the run's `crysk-run-*` artifact.",
+] as const;
+const OPENCODE_SERVER_FAILED_ANNOTATION_FIX =
+  "re-run the failed jobs once with `gh run rerun {runId} --failed`; if it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with the run's `crysk-run-*` artifact";
+
 // WHY no class maps to CRYSK-STATUS-WRITE-FAILED, CRYSK-HUNTERS-FAILED or
 // CRYSK-CANCELLED: each is a condition the caller observes directly (a status
 // write, the hunter set, a superseded run), so the caller requests the code
@@ -2004,6 +2050,42 @@ export const ERROR_CATALOG: Readonly<Record<ErrorCode, CatalogEntry>> = {
         ],
         annotationFix:
           "lower `max-changed-lines` (or `max_changed_lines` in the repo config) or exclude paths in `.cryskignore` (`.prheroignore` before the rename)",
+      },
+      // Every hunter ended on the same OpenCode cause (the record's opencode_cause, one
+      // variant per member of OpenCodeFailureCause, keyed by its name). The sentence is the
+      // default's: its {detail} already carries the transport's own line for the cause, so
+      // these only replace the why and the fix, which the default words for "something
+      // failed, try again".
+      server_unresponsive: {
+        why: "the OpenCode server that runs the hunters stopped responding, so no hunter got an answer from the provider",
+        fixes: OPENCODE_SERVER_FAILED_FIXES,
+        annotationFix: OPENCODE_SERVER_FAILED_ANNOTATION_FIX,
+      },
+      server_exited: {
+        why: "the OpenCode server process exited while the hunters were running, so their sessions ended without an answer",
+        fixes: OPENCODE_SERVER_FAILED_FIXES,
+        annotationFix: OPENCODE_SERVER_FAILED_ANNOTATION_FIX,
+      },
+      // A re-run right away meets the same limit or outage, so the fix says to look first.
+      provider_retrying: {
+        why: "the provider kept retrying until each hunter's time budget ran out, so no hunter got an answer",
+        fixes: [
+          "Check the provider's status and your plan's usage limits, then re-run later:",
+          RERUN_FAILED,
+        ],
+        annotationFix:
+          "check the provider's status and your plan's usage limits, then re-run the failed jobs later with `gh run rerun {runId} --failed`",
+      },
+      // The server and the provider both answered, so the lever left is the model.
+      provider_quiet: {
+        why: "the provider answered but sent no content before each hunter's time budget ran out, so no hunter got an answer",
+        fixes: [
+          "Re-run the failed jobs:",
+          RERUN_FAILED,
+          "If it repeats, route the hunters to another model with `models.hunter.general` in the `CRYSK_MODELS` variable.",
+        ],
+        annotationFix:
+          "re-run the failed jobs with `gh run rerun {runId} --failed`; if it repeats, route the hunters to another model with `models.hunter.general` in `CRYSK_MODELS`",
       },
     },
   },

@@ -67,6 +67,7 @@ import type {
 import {
   actionsRunUrl,
   CLI_RECORD_FILE,
+  knownOpenCodeFailureCause,
   OUTCOME_MARKER_PREFIX,
   PENDING_AT_FILE,
   parseCliRecord,
@@ -393,6 +394,13 @@ function huntersFailedRendering(
   // covers the run.
   const sharedDetail = sharedValue(failures.map((failure) => failure.detail));
   const cause = sharedValue(failures.map((failure) => failure.cause));
+  // The OpenCode cause every hunter ended on, when they all agree. Re-checked against its
+  // vocabulary here, not trusted from the record: its name picks a catalog variant, and a
+  // name outside the set (or one that is a property of every object) must never reach the
+  // lookup.
+  const opencodeCause = knownOpenCodeFailureCause(
+    sharedValue(failures.map((failure) => failure.opencode_cause)),
+  );
   if (cause !== undefined) {
     const rendered = renderHunterCause(
       cause,
@@ -416,7 +424,11 @@ function huntersFailedRendering(
     { ...runParams, step: REVIEW_STEP, detail: sharedDetail ?? HUNTERS_DETAIL },
     "action",
     // Every hunter was refused for the size of the request: the fix is a smaller review.
-    cause === "context_window_exceeded" ? "context_window_exceeded" : undefined,
+    // Otherwise every hunter ended on the same OpenCode cause: the fix is that cause's. A
+    // mix, a hunter with no cause, or no cause at all leaves the generic text.
+    cause === "context_window_exceeded"
+      ? "context_window_exceeded"
+      : opencodeCause,
   );
 }
 

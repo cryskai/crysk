@@ -188,6 +188,7 @@ describe("the silence cut names its cause", () => {
     const poll: NonNullable<FakeOptions["poll"]> = (_i, signal) => hang(signal);
     const { outcome, transport } = await run(fakeClient({ poll }));
     expect(outcome.failureDetail).toBe(UNRESPONSIVE);
+    expect(outcome.opencodeCause).toBe("server_unresponsive");
     expectUnchangedKinds(outcome, await legacyRun(poll), transport);
   });
 
@@ -201,6 +202,7 @@ describe("the silence cut names its cause", () => {
     expect(outcome.failureDetail).toBe(
       "provider kept retrying: Rate limit exceeded, retrying",
     );
+    expect(outcome.opencodeCause).toBe("provider_retrying");
     expectUnchangedKinds(outcome, await legacyRun(poll), transport);
   });
 
@@ -212,12 +214,14 @@ describe("the silence cut names its cause", () => {
     });
     const { outcome, transport } = await run(fakeClient({ poll }));
     expect(outcome.failureDetail).toBe(QUIET);
+    expect(outcome.opencodeCause).toBe("provider_quiet");
     expectUnchangedKinds(outcome, await legacyRun(poll), transport);
   });
 
   test("a client that reports no status at all still gives provider_quiet", async () => {
     const { outcome, transport } = await run(fakeClient({}));
     expect(outcome.failureDetail).toBe(QUIET);
+    expect(outcome.opencodeCause).toBe("provider_quiet");
     expectUnchangedKinds(outcome, await legacyRun(undefined), transport);
   });
 
@@ -234,6 +238,7 @@ describe("the silence cut names its cause", () => {
       }),
     );
     expect(outcome.failureDetail).toBe(EXITED);
+    expect(outcome.opencodeCause).toBe("server_exited");
     expectUnchangedKinds(outcome, await legacyRun(poll), transport);
     // Not a timeout: the diagnostics line that counts timed-out rounds is absent, and the
     // honest one is there instead.
@@ -252,6 +257,7 @@ describe("the silence cut names its cause", () => {
       }),
     );
     expect(outcome.failureDetail).toBe(EXITED);
+    expect(outcome.opencodeCause).toBe("server_exited");
   });
 
   // Precedence: a retry seen earlier does not survive a server that then stopped answering.
@@ -265,6 +271,7 @@ describe("the silence cut names its cause", () => {
         : hang(signal);
     const { outcome } = await run(fakeClient({ poll }), { maxQuietRounds: 9 });
     expect(outcome.failureDetail).toBe(UNRESPONSIVE);
+    expect(outcome.opencodeCause).toBe("server_unresponsive");
   });
 
   // And the other way: a retry remembered from an earlier read is forgotten once the
@@ -279,6 +286,7 @@ describe("the silence cut names its cause", () => {
     });
     const { outcome } = await run(fakeClient({ poll }));
     expect(outcome.failureDetail).toBe(QUIET);
+    expect(outcome.opencodeCause).toBe("provider_quiet");
   });
 
   // A poll that fails outright while the process lives is an answer of a sort, not a
@@ -294,6 +302,7 @@ describe("the silence cut names its cause", () => {
       }),
     );
     expect(outcome.failureDetail).toBe(QUIET);
+    expect(outcome.opencodeCause).toBe("provider_quiet");
   });
 
   // One slow answer is a busy machine: the streak must reach the threshold at the CUT.
@@ -303,6 +312,7 @@ describe("the silence cut names its cause", () => {
     // Cut after six quiet rounds: rounds 0-3 answered, rounds 4-5 hung (a streak of 2).
     const { outcome } = await run(fakeClient({ poll }), { maxQuietRounds: 6 });
     expect(outcome.failureDetail).toBe(QUIET);
+    expect(outcome.opencodeCause).toBe("provider_quiet");
   });
 
   // The streak is CONSECUTIVE: three hung rounds early on, then answers, then two more
@@ -314,6 +324,7 @@ describe("the silence cut names its cause", () => {
         : hang(signal);
     const { outcome } = await run(fakeClient({ poll }), { maxQuietRounds: 7 });
     expect(outcome.failureDetail).toBe(QUIET);
+    expect(outcome.opencodeCause).toBe("provider_quiet");
   });
 
   test("a successful attempt carries no failure detail", async () => {
@@ -329,6 +340,54 @@ describe("the silence cut names its cause", () => {
     const { outcome } = await run(fakeClient({ poll }));
     expect(outcome.completion).toBe("success");
     expect(outcome).not.toHaveProperty("failureDetail");
+    expect(outcome).not.toHaveProperty("opencodeCause");
+  });
+});
+
+// WHY a field beside the detail: the CI advice needs the cause as a typed fact, and the
+// detail is text (the retry message varies per provider). The two must never disagree, or
+// a PR would show one cause and advise another.
+describe("the typed cause is the one the detail was built from", () => {
+  const retry: NonNullable<FakeOptions["poll"]> = async () => ({
+    kind: "pending",
+    sessionStatus: { type: "retry", message: RETRY_MESSAGE },
+  });
+  const busy: NonNullable<FakeOptions["poll"]> = async () => ({
+    kind: "pending",
+    sessionStatus: { type: "busy" },
+  });
+  const wedged: NonNullable<FakeOptions["poll"]> = (_i, signal) => hang(signal);
+
+  test.each([
+    ["server_unresponsive", fakeClient({ poll: wedged })],
+    [
+      "server_exited",
+      fakeClient({
+        poll: wedged,
+        observeServer: () => ({ exited: true, logTail: "" }),
+      }),
+    ],
+    ["provider_retrying", fakeClient({ poll: retry })],
+    ["provider_quiet", fakeClient({ poll: busy })],
+  ] as const)(
+    "%s: the detail is opencodeFailureDetail of the field",
+    async (cause, client) => {
+      const { outcome } = await run(client);
+      expect(outcome.opencodeCause).toBe(cause);
+      expect(outcome.failureDetail).toBe(
+        opencodeFailureDetail(cause, RETRY_MESSAGE),
+      );
+    },
+  );
+
+  test("an outcome that has no detail has no cause either", async () => {
+    // A refused session creation that is neither a dead server nor the qualification
+    // deadline: failureDetail is absent today, so the cause must be too.
+    const { outcome } = await run(
+      fakeClient({ createError: new Error("boom") }),
+    );
+    expect(outcome).not.toHaveProperty("failureDetail");
+    expect(outcome).not.toHaveProperty("opencodeCause");
   });
 });
 
@@ -470,6 +529,7 @@ describe("the server log tail reaches the attempt log", () => {
     // The abort released the shared server: the snapshot had to predate it.
     expect(server.closed()).toBe(true);
     expect(outcome.failureDetail).toBe(UNRESPONSIVE);
+    expect(outcome.opencodeCause).toBe("server_unresponsive");
     const tail = outcome.diagnosticsTail ?? "";
     expect(tail).toContain("--- opencode server log (tail) ---");
     expect(tail).toContain("message=session.create id=ses_123");
@@ -495,6 +555,7 @@ describe("the server log tail reaches the attempt log", () => {
     });
     const { outcome } = await run(client);
     expect(outcome.failureDetail).toBe(EXITED);
+    expect(outcome.opencodeCause).toBe("server_exited");
     expect(outcome.diagnosticsTail ?? "").toContain("message=session.create");
   });
 
@@ -558,6 +619,7 @@ describe("session creation that fails qualification", () => {
       "session creation failed: OpenCode health/doc deadline",
     );
     expect(outcome.failureDetail).toBe(UNRESPONSIVE);
+    expect(outcome.opencodeCause).toBe("server_unresponsive");
     expect(outcome.failureCause).toBeUndefined();
     // Classified exactly as before, and none of the new text is witness.
     expect(transport.classifyFailure(outcome)).toBe("runtime_unavailable");
@@ -574,6 +636,7 @@ describe("session creation that fails qualification", () => {
     const error = new Error("opencode mcp.status failed: nope");
     const plain = await run(fakeClient({ createError: error }));
     expect(plain.outcome).not.toHaveProperty("failureDetail");
+    expect(plain.outcome).not.toHaveProperty("opencodeCause");
     expect(plain.outcome).not.toHaveProperty("diagnosticsTail");
     expect(plain.outcome.stderrTail).toBe(
       "[pr-hero] opencode sdk: session creation failed: opencode mcp.status failed: nope",
@@ -585,5 +648,6 @@ describe("session creation that fails qualification", () => {
     server.crash();
     const { outcome } = await run(qualifyingClient(server));
     expect(outcome.failureDetail).toBe(EXITED);
+    expect(outcome.opencodeCause).toBe("server_exited");
   });
 });

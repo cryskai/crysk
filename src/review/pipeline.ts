@@ -152,6 +152,7 @@ import { claudeSessionTracePath } from "../execution/claude-session-trace";
 import {
   effortApplied,
   type FailureCredential,
+  type OpenCodeFailureCause,
   type TransportFailureCause,
 } from "../execution/contracts";
 import type { FailureCause } from "../execution/failure-policy";
@@ -4050,6 +4051,11 @@ export interface HunterFailure {
   readonly model?: string;
   // The transport's one-line explanation, redacted and capped (see failureDetailOf).
   readonly detail?: string;
+  // Why an OpenCode step produced nothing, as the closed set the transport diagnosed (the
+  // step's opencodeCause). A typed fact the CI advice reads, never recovered from `detail`:
+  // the detail is text and may be reworded or carry the provider's own words. Absent on a
+  // Claude route and whenever the transport gave none.
+  readonly opencodeCause?: OpenCodeFailureCause;
   // The secret the hunter ran on, when its transport named one.
   readonly credential?: FailureCredential;
 }
@@ -4079,6 +4085,9 @@ function hunterFailureOf(
     ...(provider ? { provider } : {}),
     ...(model ? { model } : {}),
     ...(detail === undefined ? {} : { detail }),
+    ...(result?.opencodeCause === undefined
+      ? {}
+      : { opencodeCause: result.opencodeCause }),
     ...(result?.failureCredential === undefined
       ? {}
       : { credential: result.failureCredential }),

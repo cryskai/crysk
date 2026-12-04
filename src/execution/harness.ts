@@ -2056,6 +2056,11 @@ export class StepExecutionHarness implements StepRunner {
       ...(lastOutcome?.failureDetail === undefined
         ? {}
         : { failureDetail: lastOutcome.failureDetail }),
+      // From the FINAL attempt only, like the detail beside it: the CI advice names the
+      // cause the hunter ended on, never one an earlier attempt had.
+      ...(lastOutcome?.opencodeCause === undefined
+        ? {}
+        : { opencodeCause: lastOutcome.opencodeCause }),
       ...(lastOutcome?.failureCredential === undefined
         ? {}
         : { failureCredential: lastOutcome.failureCredential }),

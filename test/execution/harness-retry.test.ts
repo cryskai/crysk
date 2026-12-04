@@ -339,6 +339,64 @@ describe("PR0 — live retry decision (§7)", () => {
     expect(second).not.toContain("failure_detail:");
   });
 
+  // The CI advice names ONE cause per hunter, and a hunter's last word is what the user
+  // sees: an earlier attempt's cause must not outlive a later attempt that ended otherwise.
+  test("the OpenCode cause is copied from the final attempt, not an earlier one", async () => {
+    const dir = await tempDir();
+    const { transport } = makeScriptedTransport(
+      [
+        failOutcome({
+          stderrTail: "[pr-hero] opencode sdk: stream errored: boom",
+          opencodeCause: "server_exited",
+        }),
+        failOutcome({
+          stderrTail: "[pr-hero] opencode sdk: stream errored: boom",
+          opencodeCause: "provider_quiet",
+        }),
+      ],
+      () => "network_transient",
+    );
+    const step = await makeStep(dir, { maxAttempts: 2 });
+    const harness = new StepExecutionHarness({
+      transport,
+      spawnFn: (() => ({}) as unknown) as typeof Bun.spawn,
+      sleep: async () => {},
+    });
+
+    const result = await harness.run(step);
+
+    expect(result.status).toBe("failed");
+    expect(result.attempts).toBe(2);
+    expect(result.opencodeCause).toBe("provider_quiet");
+  });
+
+  test("a final attempt with no OpenCode cause leaves the step without one", async () => {
+    const dir = await tempDir();
+    const { transport } = makeScriptedTransport(
+      [
+        failOutcome({
+          stderrTail: "[pr-hero] opencode sdk: stream errored: boom",
+          opencodeCause: "server_exited",
+        }),
+        failOutcome({
+          stderrTail: "[pr-hero] opencode sdk: stream errored: boom",
+        }),
+      ],
+      () => "network_transient",
+    );
+    const step = await makeStep(dir, { maxAttempts: 2 });
+    const harness = new StepExecutionHarness({
+      transport,
+      spawnFn: (() => ({}) as unknown) as typeof Bun.spawn,
+      sleep: async () => {},
+    });
+
+    const result = await harness.run(step);
+
+    expect(result.attempts).toBe(2);
+    expect(result).not.toHaveProperty("opencodeCause");
+  });
+
   // #175 half 2: the observed models are only worth parsing if a human can
   // read them back. The attempt log is where they stop -- see the "where it
   // stops" note on TransportOutcome.observedModels.
@@ -789,6 +847,9 @@ describe("an attempt the transport failed with a typed cause is not parsed", () 
       "Anthropic API: Invalid API key (HTTP 401)",
     );
     expect(result.failureCredential).toBe("ANTHROPIC_API_KEY");
+    // A failure that has a detail but no OpenCode diagnosis (every Claude failure) leaves
+    // the OpenCode cause out of the step, so its CLI record entry has none either.
+    expect(result).not.toHaveProperty("opencodeCause");
     // auth_invalid is terminal: no second attempt, no format reminder.
     expect(requests).toHaveLength(1);
     const log = await Bun.file(

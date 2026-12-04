@@ -885,6 +885,45 @@ describe("a failed step's detail rides its per_agent row", () => {
   });
 });
 
+// The OpenCode cause is a typed fact the CI advice reads per failed hunter
+// (HunterFailure.opencodeCause, then the CLI record). A step that has none leaves its entry
+// exactly as it was.
+describe("a failed hunter's OpenCode cause rides hunterFailures", () => {
+  test("each failed hunter carries the cause its step ended on, and only that", async () => {
+    const runner = new FakeStepRunner({
+      "hunter-reliability": (spec) => ({
+        ...failed(spec),
+        failureDetail: "OpenCode server stopped responding to HTTP requests",
+        opencodeCause: "server_unresponsive",
+      }),
+      "hunter-resilience": (spec) => failed(spec),
+    });
+    const result = await runPipeline(await makeInput(), { runner });
+    const byName = new Map(
+      (result.hunterFailures ?? []).map((failure) => [failure.name, failure]),
+    );
+    expect(byName.get("hunter-reliability")?.opencodeCause).toBe(
+      "server_unresponsive",
+    );
+    const without = byName.get("hunter-resilience");
+    expect(without).toBeDefined();
+    expect(without).not.toHaveProperty("opencodeCause");
+  });
+
+  test("a step that rejected outright carries no cause", async () => {
+    const runner = new FakeStepRunner({
+      "hunter-reliability": () => {
+        throw new Error("spawn exploded");
+      },
+      "hunter-resilience": (spec) => ok(spec, emptyDraft()),
+    });
+    const result = await runPipeline(await makeInput(), { runner });
+    expect(result.hunterFailures).toHaveLength(1);
+    expect(result.hunterFailures?.[0]?.name).toBe("hunter-reliability");
+    expect(result.hunterFailures?.[0]).not.toHaveProperty("opencodeCause");
+  });
+});
+
 describe("engine-owned summarizer", () => {
   test("a failing summarizer is cosmetic and leaves the run complete", async () => {
     const input = await makeInput({

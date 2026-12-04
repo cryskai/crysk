@@ -13,6 +13,7 @@ import type {
   DenialCode,
   ExecutableAllowlistEntry,
   FailureCredential,
+  OpenCodeFailureCause,
   ResolvedModelRoute,
   StepAdmissionGate,
   TransportFailureCause,
@@ -140,6 +141,9 @@ export interface StepResult {
   // The final failed attempt's one-line explanation (TransportOutcome.failureDetail),
   // when the transport gave one. Absent on success.
   failureDetail?: string;
+  // The typed cause behind failureDetail (TransportOutcome.opencodeCause), from the final
+  // attempt only. Absent on success, on a Claude route, and when the transport gave none.
+  opencodeCause?: OpenCodeFailureCause;
   // The secret the final failed attempt ran on (TransportOutcome.failureCredential).
   failureCredential?: FailureCredential;
   // Each model the step tried, in order, when its role listed more than one

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The CI outcome names a fix for the OpenCode cause every hunter shares.** When every hunter fails for the same OpenCode cause (the server stopped responding, the server exited, the provider kept retrying, or the provider sent no content), `CRYSK-HUNTERS-FAILED` now gives the fix for that cause instead of the fixed "Re-run the failed jobs". The cause is a new optional `opencode_cause` field in each `hunter_failures` entry of the CLI record; a record without it, a mix of causes, or a Claude route renders exactly as before, and a value the reader does not know is dropped, not refused.
+
 ### Fixed
 
 - **A failed OpenCode step now says why.** When a hunter's OpenCode attempt ends with nothing, its reason names the cause instead of the same "provider stream delivered no content" line for all of them: the server stopped responding (`/session/status` or the health check never answered, including a session that fails qualification), the server process exited, the provider kept retrying (with its own message), or the provider stayed quiet. The reason shows in the terminal progress and in the failure detail the CI record carries for each hunter. The server now runs with `--print-logs --log-level INFO`, and the failed attempt's log keeps the tail of the server's own log under `--- opencode server log (tail) ---`. Retries, outcome kinds and failure classification are unchanged.

@@ -60,7 +60,7 @@ that still requires the old `pr-hero` status must move to `crysk`.
 | `CRYSK-CRED-UNUSABLE` | No key reached the run for that provider. Set `CRYSK_OPENCODE_<P>_API_KEY`, add its token to `CRYSK_OPENCODE_PROVIDERS`, or move the model. |
 | `CRYSK-CONFIG-INVALID` naming `models` or `credentials` | The variable is not valid JSON or breaks a rule; the step's log names the entry. |
 | `CRYSK-GOTCHAS-MISSING` | `REVIEW.md` or `.crysk/gotchas.md` is empty or still the scaffold. Write real facts and delete the `human-attention-required` line, or delete the file. Then `/crysk review`. |
-| `CRYSK-HUNTERS-FAILED` | Every hunter failed. Check route and credential first. Free OpenCode models fail intermittently, so one `/crysk review` retry is reasonable. |
+| `CRYSK-HUNTERS-FAILED` | Every hunter failed. Check route and credential first. Free OpenCode models fail intermittently, so one `/crysk review` retry is reasonable. When every hunter ran on OpenCode and ended on the same cause (the server stopped responding or exited, or the provider kept retrying or sent no content), the comment's fix is for that cause: follow it. |
 
 Full list: [error codes](https://crysk.dev/docs/reference/error-codes/) and
 [troubleshooting](https://crysk.dev/docs/troubleshooting/).

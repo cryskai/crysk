@@ -179,6 +179,11 @@ export interface TransportOutcome {
   // the CLI record so the PR can name the real cause; the harness copies it from the final
   // attempt's outcome. Absent on a success and when the transport has nothing to say.
   readonly failureDetail?: string;
+  // The cause behind failureDetail, as a typed fact, when the OpenCode transport diagnosed
+  // one. Set exactly when failureDetail is, and from the same value, so the two never
+  // disagree. OPTIONAL and additive: a transport that cannot tell (the Claude CLI, always)
+  // leaves it out, and the harness and the CLI record copy it only when present.
+  readonly opencodeCause?: OpenCodeFailureCause;
   // The secret the failed attempt ran on, when the transport can tell: a CI run names it
   // so the fix says WHICH secret to replace or top up. The per-token variables win over
   // CLAUDE_CODE_OAUTH_TOKEN in the CLI (see credentialOf in the Claude transport).
@@ -266,9 +271,17 @@ export type FailureCredential =
 
 // Why an OpenCode step produced nothing usable, when the transport can tell. It is the
 // transport's own observation of the server and the provider, never parsed from text, and
-// it is NOT a TransportFailureCause: it travels only as the one-line
-// TransportOutcome.failureDetail (opencodeFailureDetail in the transport), so the retry
-// policy, which reads the cause and the witness, behaves exactly as it did before.
+// it is NOT a TransportFailureCause: it travels as the one-line
+// TransportOutcome.failureDetail (opencodeFailureDetail in the transport) AND as the typed
+// TransportOutcome.opencodeCause, so the retry policy, which reads the cause and the
+// witness, behaves exactly as it did before.
+//
+// WHY a CLOSED union, and why a CI record carries it as a field: the CI advice names a fix
+// per cause, and the detail is text (the retry message is the provider's own words), so
+// reading the cause back out of the text would make a rewording of a detail silently change
+// the advice. Adding a member is therefore a contract change for the record's reader
+// (src/ci/outcome.ts keeps its own lookup, tied to this union by `satisfies`) and for the
+// catalog variant the publisher picks by the member's name.
 //
 //   server_unresponsive  its HTTP endpoints stopped answering (the wedge)
 //   server_exited        the launched process exited on its own during the step

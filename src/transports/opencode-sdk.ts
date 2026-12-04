@@ -1372,7 +1372,10 @@ export class OpenCodeSdkTransport implements ProviderTransport {
         // It is not in stderrTail, which classifyFailure reads (see diagnoseNoOutput).
         ...(creationCause === undefined
           ? {}
-          : { failureDetail: opencodeFailureDetail(creationCause) }),
+          : {
+              failureDetail: opencodeFailureDetail(creationCause),
+              opencodeCause: creationCause,
+            }),
         ...(creationLog.length === 0
           ? {}
           : {
@@ -2272,6 +2275,9 @@ export class OpenCodeSdkTransport implements ProviderTransport {
                 noOutputCause,
                 lastSessionStatus?.message,
               ),
+              // The same value the detail was built from, as a typed fact for the CI
+              // advice. Beside the detail on purpose: one cause, two spellings.
+              opencodeCause: noOutputCause,
             }),
         // D1-07 bridge recovers watchdog_timeout from harness-set timedOut on
         // the outcome, not from transport notes.

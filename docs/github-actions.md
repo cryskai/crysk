@@ -2601,6 +2601,8 @@ When every failed hunter reports the same one-line reason from the provider (a t
 
 When every failed hunter shares a `model_unavailable` cause with its provider known, the run renders `CRYSK-MODEL-UNAVAILABLE` instead; when every failed hunter shares a `missing_provider_record` cause with its provider and model known, it renders `CRYSK-CRED-UNUSABLE`. Any other cause, a missing provider or model, a mix of causes, a hunter with no cause, or a `runtime_unavailable` cause keeps this code.
 
+When every failed hunter ran on OpenCode and ended on the same OpenCode cause (`server_unresponsive`, `server_exited`, `provider_retrying` or `provider_quiet`), this code keeps its sentence, whose detail names the cause, and the fix is that cause's, in the four variants below. The cause is the `opencode_cause` field of each `hunter_failures` entry in the CLI record. The OpenCode transport sets it from what it observed, and it is never read back from the detail's words. A mix of causes, a hunter with no cause (every Claude hunter, and any OpenCode failure the transport could not explain), or a record written before the field keeps the generic fix. A shared `context_window_exceeded` cause keeps its own fix, and a shared transport cause with a code of its own keeps that code.
+
 **Fix:**
 
 Re-run the failed jobs:
@@ -2626,6 +2628,68 @@ gh pr comment {pr} --body "/crysk review"
 ```
 
 On a workflow set up before the rename, comment `/crysk review` instead.
+
+#### `server_unresponsive`
+
+**Why:** the OpenCode server that runs the hunters stopped responding, so no hunter got an answer from the provider
+
+The server's HTTP endpoints stopped answering (its status polls hung, or a session could not be created because its health check never answered).
+
+**Fix:**
+
+Re-run the failed jobs once:
+
+```bash
+gh run rerun {runId} --failed
+```
+
+If it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with the run's `crysk-run-*` artifact.
+
+#### `server_exited`
+
+**Why:** the OpenCode server process exited while the hunters were running, so their sessions ended without an answer
+
+The process Crysk launched exited on its own during the review.
+
+**Fix:**
+
+Re-run the failed jobs once:
+
+```bash
+gh run rerun {runId} --failed
+```
+
+If it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with the run's `crysk-run-*` artifact.
+
+#### `provider_retrying`
+
+**Why:** the provider kept retrying until each hunter's time budget ran out, so no hunter got an answer
+
+The last status the server reported for each hunter's session was a provider retry. When every hunter quotes the same message, the sentence above carries it.
+
+**Fix:**
+
+Check the provider's status and your plan's usage limits, then re-run later:
+
+```bash
+gh run rerun {runId} --failed
+```
+
+#### `provider_quiet`
+
+**Why:** the provider answered but sent no content before each hunter's time budget ran out, so no hunter got an answer
+
+The server kept answering, nothing was retrying, and no content arrived within the step's silence budget.
+
+**Fix:**
+
+Re-run the failed jobs:
+
+```bash
+gh run rerun {runId} --failed
+```
+
+If it repeats, route the hunters to another model with `models.hunter.general` in the `CRYSK_MODELS` variable.
 
 <a id="prh-unclassified"></a>
 
