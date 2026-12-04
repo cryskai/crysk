@@ -55,36 +55,49 @@ const SERVER_LOG_RING_BYTES = 16 * 1024;
 // because there is nothing older to evict). The unfinished trailing fragment
 // is held apart until its newline lands, and still appears in a snapshot so a
 // server that died mid-line leaves its last words.
+const OMITTED_LOG_LINE =
+  "[opencode server log line over the ring's size: omitted]";
+
 class LogTailRing {
   private readonly lines: string[] = [];
   private bytes = 0;
   private partial = "";
+  // Inside a line already replaced by OMITTED_LOG_LINE: drop bytes until its newline.
+  private discarding = false;
 
   constructor(private readonly maxBytes: number) {}
 
   write(text: string): void {
-    const pieces = (this.partial + text).split("\n");
+    let input = text;
+    if (this.discarding) {
+      const newline = input.indexOf("\n");
+      if (newline < 0) return;
+      input = input.slice(newline + 1);
+      this.discarding = false;
+    }
+    const pieces = (this.partial + input).split("\n");
     this.partial = pieces.pop() ?? "";
     for (const line of pieces) {
-      this.lines.push(line);
-      this.bytes += Buffer.byteLength(line) + 1;
+      this.push(
+        Buffer.byteLength(line) > this.maxBytes ? OMITTED_LOG_LINE : line,
+      );
     }
+    // A line over the cap is replaced whole, never kept as a tail: a cut can split a
+    // secret, and redaction only recognises a secret it sees whole. The attempt log
+    // this feeds ends up in the run artifact, public on a public repository.
+    if (Buffer.byteLength(this.partial) > this.maxBytes) {
+      this.partial = "";
+      this.discarding = true;
+      this.push(OMITTED_LOG_LINE);
+    }
+  }
+
+  private push(line: string): void {
+    this.lines.push(line);
+    this.bytes += Buffer.byteLength(line) + 1;
     while (this.bytes > this.maxBytes && this.lines.length > 1) {
       const dropped = this.lines.shift() ?? "";
       this.bytes -= Buffer.byteLength(dropped) + 1;
-    }
-    // A lone line over the cap, or a fragment that never ends: keep its tail.
-    if (this.partial.length > this.maxBytes) {
-      this.partial = this.partial.slice(-this.maxBytes);
-    }
-    const only = this.lines[0];
-    if (
-      this.lines.length === 1 &&
-      only !== undefined &&
-      only.length > this.maxBytes
-    ) {
-      this.lines[0] = only.slice(-this.maxBytes);
-      this.bytes = Buffer.byteLength(this.lines[0]) + 1;
     }
   }
 

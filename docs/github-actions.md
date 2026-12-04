@@ -2643,7 +2643,7 @@ Re-run the failed jobs once:
 gh run rerun {runId} --failed
 ```
 
-If it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with the run's `crysk-run-*` artifact.
+If it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with this run's URL. Do not attach the run's artifact to a public issue: it holds your diff and prompts.
 
 #### `server_exited`
 
@@ -2659,7 +2659,7 @@ Re-run the failed jobs once:
 gh run rerun {runId} --failed
 ```
 
-If it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with the run's `crysk-run-*` artifact.
+If it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with this run's URL. Do not attach the run's artifact to a public issue: it holds your diff and prompts.
 
 #### `provider_retrying`
 

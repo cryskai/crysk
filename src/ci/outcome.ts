@@ -1494,10 +1494,10 @@ const GITHUB_SERVER: CatalogVariant = {
 const OPENCODE_SERVER_FAILED_FIXES = [
   "Re-run the failed jobs once:",
   RERUN_FAILED,
-  "If it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with the run's `crysk-run-*` artifact.",
+  "If it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with this run's URL. Do not attach the run's artifact to a public issue: it holds your diff and prompts.",
 ] as const;
 const OPENCODE_SERVER_FAILED_ANNOTATION_FIX =
-  "re-run the failed jobs once with `gh run rerun {runId} --failed`; if it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with the run's `crysk-run-*` artifact";
+  "re-run the failed jobs once with `gh run rerun {runId} --failed`; if it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with this run's URL, never its artifact";
 
 // WHY no class maps to CRYSK-STATUS-WRITE-FAILED, CRYSK-HUNTERS-FAILED or
 // CRYSK-CANCELLED: each is a condition the caller observes directly (a status

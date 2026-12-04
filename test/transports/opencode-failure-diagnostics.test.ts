@@ -651,3 +651,30 @@ describe("session creation that fails qualification", () => {
     expect(outcome.opencodeCause).toBe("server_exited");
   });
 });
+
+// Verifier N1: C1 controls (U+0080-U+009F, the 8-bit CSI among them) and bidi overrides
+// render as terminal escapes or reversed text, and the CI record's check rejects C0 only.
+describe("a retry message cannot smuggle C1 controls or bidi overrides", () => {
+  test("they are collapsed like any other control character", () => {
+    const detail = opencodeFailureDetail(
+      "provider_retrying",
+      "slow\u009b31m down‮gpj.exe⁦x⁩‎",
+    );
+    expect(detail).toBe("provider kept retrying: slow 31m down gpj.exe x");
+    expect(/[\u0080-\u009f‎‏‪-‮⁦-⁩]/.test(detail)).toBe(false);
+  });
+});
+
+// Verifier N4: the unresponsive rule counts CONSECUTIVE hung rounds; a poll that throws
+// (the server answered with an error) must break the streak.
+describe("a throwing poll between hung rounds breaks the unresponsive streak", () => {
+  test("two hangs, one error, repeated, is never server_unresponsive", async () => {
+    const poll: NonNullable<FakeOptions["poll"]> = async (index, signal) => {
+      if (index % 3 === 2) throw new Error("HTTP 500");
+      return hang(signal);
+    };
+    const { outcome } = await run(fakeClient({ poll }), { maxQuietRounds: 12 });
+    expect(outcome.opencodeCause).toBeDefined();
+    expect(outcome.opencodeCause).not.toBe("server_unresponsive");
+  });
+});

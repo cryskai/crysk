@@ -580,6 +580,36 @@ describe("launchOpenCodeServer", () => {
     await server.close();
   });
 
+  // A cut line can split a secret, and redaction only sees a secret whole.
+  test("a line over the ring's size is replaced whole, never kept as a cut tail", async () => {
+    const fake = fakeServer();
+    const pending = launchOpenCodeServer({
+      verifiedBinaryPath: BIN,
+      env: {},
+      spawnFn: fake.spawnFn,
+      killFn: fake.killFn,
+    });
+    fake.emit(LISTENING);
+    const server = await pending;
+    fake.emitErr("level=INFO message=before\n");
+    // A huge line, arriving in pieces, with no newline until the very end.
+    const secretTail = "SECRETTAIL";
+    for (let i = 0; i < 3; i += 1) fake.emitErr("x".repeat(10 * 1024));
+    fake.emitErr(`${secretTail}\nlevel=INFO message=after\n`);
+    await new Promise((r) => setTimeout(r, 20));
+    const log = server.recentLog?.() ?? "";
+    expect(log).toBe(
+      [
+        "level=INFO message=before",
+        "[opencode server log line over the ring's size: omitted]",
+        "level=INFO message=after",
+      ].join("\n"),
+    );
+    expect(log).not.toContain(secretTail);
+    fake.finish(0);
+    await server.close();
+  });
+
   // `reaped` flips on ANY exit, and our own TERM makes the process exit too: a server we
   // stopped on purpose must never read as one that died under a step.
   test("exitedUnexpectedly is true for a crash and false for our own close", async () => {

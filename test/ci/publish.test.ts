@@ -3721,7 +3721,7 @@ describe("hunters-failed with a shared OpenCode cause", () => {
   const DOCS_LINK =
     "https://crysk.dev/docs/reference/error-codes/#crysk-hunters-failed";
   const RERUN_ONCE_THEN_REPORT =
-    "If it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with the run's `crysk-run-*` artifact.";
+    "If it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with this run's URL. Do not attach the run's artifact to a public issue: it holds your diff and prompts.";
 
   // Each cause's detail is the line the transport writes for it (opencodeFailureDetail),
   // so the "what" sentence below is the one a real run shows.
@@ -3736,7 +3736,7 @@ describe("hunters-failed with a shared OpenCode cause", () => {
         RERUN_ONCE_THEN_REPORT,
       ],
       annotationFix:
-        "re-run the failed jobs once with `gh run rerun 4242 --failed`; if it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with the run's `crysk-run-*` artifact",
+        "re-run the failed jobs once with `gh run rerun 4242 --failed`; if it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with this run's URL, never its artifact",
     },
     {
       cause: "server_exited",
@@ -3748,7 +3748,7 @@ describe("hunters-failed with a shared OpenCode cause", () => {
         RERUN_ONCE_THEN_REPORT,
       ],
       annotationFix:
-        "re-run the failed jobs once with `gh run rerun 4242 --failed`; if it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with the run's `crysk-run-*` artifact",
+        "re-run the failed jobs once with `gh run rerun 4242 --failed`; if it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with this run's URL, never its artifact",
     },
     {
       cause: "provider_retrying",

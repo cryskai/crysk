@@ -662,12 +662,17 @@ const UNRESPONSIVE_ROUND_TIMEOUTS = 3;
 const QUALIFICATION_DEADLINE_TEXT = "OpenCode health/doc deadline";
 
 // The provider's message as one clean line: redacted FIRST (a secret must be whole for the
-// patterns to see it), then every run of whitespace and control characters collapsed, then
+// patterns to see it), then every run of whitespace, control characters (C0 and C1) and bidi overrides collapsed, then
 // cut so the whole detail still fits the 160 characters the record accepts.
+// C0 and C1 controls (U+0080-U+009F holds the 8-bit CSI), bidi marks and overrides, and
+// whitespace: anything that would render as an escape, reorder the text, or break the line.
+const UNSAFE_DETAIL_CHARACTERS =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the point is to drop control characters
+  /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\s]+/g;
+
 function oneLineProviderText(text: string, room: number): string {
   const line = redactEvidenceText(redactDiagnostic(text))
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: the point is to drop control characters
-    .replace(/[\u0000-\u001f\u007f\s]+/g, " ")
+    .replace(UNSAFE_DETAIL_CHARACTERS, " ")
     .trim();
   if (line.length <= room) return line;
   let cut = line.slice(0, Math.max(0, room - 1));
