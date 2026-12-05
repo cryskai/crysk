@@ -18,6 +18,7 @@ import {
   type ErrorClass,
   type ErrorCode,
   type ErrorParams,
+  knownOpenCodeFailureCause,
   OUTCOME_MARKER_PREFIX,
   type OutcomeContext,
   type Owner,
@@ -33,7 +34,10 @@ import {
   type TriggerRecord,
   type UnsettledStatus,
 } from "#ci/outcome";
-import type { TransportFailureCause } from "../../src/execution/contracts";
+import type {
+  OpenCodeFailureCause,
+  TransportFailureCause,
+} from "../../src/execution/contracts";
 import type { CredentialProjectionFailureClass } from "../../src/security/credential-broker";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../..");
@@ -2473,6 +2477,96 @@ describe("parseCliRecord — the hunter_failures field", () => {
     }
   });
 
+  // S4 of odd/tasks/opencode-failure-diagnostics.md. The OpenCode cause is an OPTIONAL,
+  // additive key: a record without it parses as before, and a value the reader does not
+  // know is dropped from its entry (the entry, and the record, still parse), because the
+  // field only picks wording and a wider writer must never cost the publisher the whole
+  // record. The strict refusals above stay for every other key.
+  test("round-trips each OpenCode cause, beside the entry's other fields", () => {
+    for (const opencode_cause of [
+      "server_unresponsive",
+      "server_exited",
+      "provider_retrying",
+      "provider_quiet",
+    ]) {
+      const value = {
+        ...base,
+        hunter_failures: [
+          {
+            cause: "protocol_truncation",
+            provider: "openai",
+            model: "luna",
+            detail: "OpenCode server stopped responding to HTTP requests",
+            opencode_cause,
+          },
+        ],
+      };
+      expect(parseCliRecord(text(value))).toEqual(value as CliRecord);
+    }
+  });
+
+  test("a value outside the OpenCode vocabulary is dropped, and the record still parses", () => {
+    for (const bad of [
+      "server_melted",
+      "SERVER_EXITED",
+      " server_exited",
+      "",
+      "constructor",
+      "__proto__",
+      "toString",
+      3,
+      null,
+      true,
+      ["server_exited"],
+      { cause: "server_exited" },
+    ]) {
+      const parsed = parseCliRecord(
+        text({
+          ...base,
+          hunter_failures: [
+            {
+              cause: "network_transient",
+              detail: "OpenCode server exited during the step",
+              opencode_cause: bad,
+            },
+            { opencode_cause: bad },
+          ],
+        }),
+      );
+      expect(parsed, String(bad)).toEqual({
+        ...base,
+        hunter_failures: [
+          {
+            cause: "network_transient",
+            detail: "OpenCode server exited during the step",
+          },
+          {},
+        ],
+      } as CliRecord);
+    }
+  });
+
+  test("a hunter's strict fields are still refused when the OpenCode cause is valid", () => {
+    expect(
+      parseCliRecord(
+        text({
+          ...base,
+          hunter_failures: [
+            { cause: "not_a_cause", opencode_cause: "server_exited" },
+          ],
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseCliRecord(
+        text({
+          ...base,
+          hunter_failures: [{ opencode_cause: "server_exited", step: "x" }],
+        }),
+      ),
+    ).toBeUndefined();
+  });
+
   test("a record with detail AND another unknown key is still refused", () => {
     expect(
       parseCliRecord(
@@ -2495,6 +2589,54 @@ describe("parseCliRecord — the hunter_failures field", () => {
         }),
       ),
     ).toBeUndefined();
+  });
+});
+
+describe("CRYSK-HUNTERS-FAILED variants for the OpenCode causes", () => {
+  const CAUSES = [
+    "server_unresponsive",
+    "server_exited",
+    "provider_retrying",
+    "provider_quiet",
+  ] as const satisfies readonly OpenCodeFailureCause[];
+
+  // The publisher picks the variant by the cause's own name, so a cause with no variant
+  // would silently render the generic text.
+  test("every cause the record accepts has a variant of its own", () => {
+    const variants = entryOf("CRYSK-HUNTERS-FAILED").variants;
+    for (const cause of CAUSES) {
+      expect(knownOpenCodeFailureCause(cause), cause).toBe(cause);
+      expect(variants[cause], cause).toBeDefined();
+      expect(variants[cause]).not.toBe(variants.default);
+    }
+    expect(Object.keys(variants).sort()).toEqual(
+      ["context_window_exceeded", "default", ...CAUSES].sort(),
+    );
+  });
+
+  test("the vocabulary check accepts exactly those names", () => {
+    for (const bad of ["", "server", "constructor", "default", 3, undefined]) {
+      expect(knownOpenCodeFailureCause(bad)).toBeUndefined();
+    }
+  });
+
+  test("a variant keeps the generic sentence, so the detail stays where it was", () => {
+    for (const cause of CAUSES) {
+      const generic = renderCode(
+        "CRYSK-HUNTERS-FAILED",
+        { ...FULL, detail: "the detail" },
+        "action",
+      );
+      const specific = renderCode(
+        "CRYSK-HUNTERS-FAILED",
+        { ...FULL, detail: "the detail" },
+        "action",
+        cause,
+      );
+      expect(specific.what).toBe(generic.what);
+      expect(specific.owner).toBe(generic.owner);
+      expect(specific.annotation).not.toBe(generic.annotation);
+    }
   });
 });
 

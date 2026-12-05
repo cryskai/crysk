@@ -923,6 +923,34 @@ describe("buildTraceBundle: a hunters-failed run", () => {
     expect(root.status).toEqual({ code: 2, message: "CRYSK-PROVIDER-LIMITED" });
   });
 
+  // The platform reads the record through the generic flatten, so the OpenCode cause
+  // (S4 of odd/tasks/opencode-failure-diagnostics.md) arrives as one more attribute and
+  // needs no change on its side.
+  test("the OpenCode cause of a failed hunter is one more cli attribute", () => {
+    const run = huntersFailedRun();
+    const withCause = buildTraceBundle(
+      {
+        ...run,
+        cli: {
+          v: 1,
+          outcome: "hunters-failed",
+          head_sha: HEAD,
+          hunter_failures: [
+            { cause: "protocol_truncation", opencode_cause: "server_exited" },
+          ],
+        },
+      },
+      true,
+    );
+    const rootWith = named(withCause, "invoke_workflow crysk.review");
+    expect(attr(rootWith, "crysk.cli.hunter_failures.0.opencode_cause")).toBe(
+      "server_exited",
+    );
+    expect(attr(root, "crysk.cli.hunter_failures.0.opencode_cause")).toBe(
+      undefined,
+    );
+  });
+
   test("each failed attempt is its own chat span with the model's cause", () => {
     expect(chats.map((span) => attr(span, "crysk.attempt.number"))).toEqual([
       1, 2,

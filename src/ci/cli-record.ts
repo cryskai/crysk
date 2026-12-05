@@ -46,6 +46,7 @@ import {
   type ErrorParams,
   type HunterFailureRecord,
   knownFailureCredential,
+  knownOpenCodeFailureCause,
   knownTransportCause,
   PENDING_AT_FILE,
   parseCliRecord,
@@ -130,6 +131,9 @@ export function hunterFailureRecords(
     readonly model?: string;
     readonly detail?: string;
     readonly credential?: string;
+    // Named like the pipeline's HunterFailure field, so its entries pass straight in; the
+    // record spells it `opencode_cause`.
+    readonly opencodeCause?: string;
   }[],
 ): HunterFailureRecord[] {
   return failures.map((failure) => {
@@ -144,6 +148,8 @@ export function hunterFailureRecords(
     if (detail !== undefined) entry.detail = detail;
     const credential = knownFailureCredential(failure.credential);
     if (credential !== undefined) entry.credential = credential;
+    const opencodeCause = knownOpenCodeFailureCause(failure.opencodeCause);
+    if (opencodeCause !== undefined) entry.opencode_cause = opencodeCause;
     return entry;
   });
 }
