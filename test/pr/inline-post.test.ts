@@ -34,6 +34,7 @@ import {
   postInlineFindings,
   postInlineIfEligible,
 } from "#pr/pr";
+import { buildPrStatus } from "#pr/pr-status";
 import {
   claimFingerprint,
   findingMarker,
@@ -49,10 +50,13 @@ import {
   assembleLive,
   type LiveFinding,
   parseStateBlock,
+  renderStateBlock,
+  type StateFinding,
   stateFinding,
   unresolvedBlockingCount,
 } from "#rereview/state";
 import type { Finding, FindingsDocument, Telemetry } from "#review/findings";
+import { CI_ADJUDICATOR_LOGIN } from "#triage/adjudication";
 import { triageMarker } from "#triage/triage";
 import { FIXTURE_MARKER_TRUST } from "../trust/fixtures";
 
@@ -4167,4 +4171,401 @@ describe("postInlineFindings — a kept thread whose claim changed gets the new 
     expect(claimReplies(calls)).toHaveLength(1);
     expect(outcome.summary.action).toBe("updated");
   });
+});
+
+// #597, #574: a NEW finding near the thread of ANOTHER finding. The poster used
+// to hand it that thread on position alone, while every reader (status, triage
+// reply, the gate) binds the thread back to its own row, so the new finding was
+// left with no comment and no way to answer it. A thread may only carry a
+// finding of the row it belongs to. Each case ends where the defect showed: the
+// status `crysk status` reads from what the post wrote.
+describe("postInlineFindings — a new finding never takes another finding's thread (#597, #574)", () => {
+  const CLAIM_A =
+    "the cache key ignores the locale, so two locales share one entry";
+  const CLAIM_B = "the retry loop never resets its counter between requests";
+
+  function summaryWith(rows: StateFinding[]): string {
+    return [
+      `<!-- pr-hero-report head=${OLD_HEAD} -->`,
+      "## pr-hero review",
+      renderStateBlock(OLD_HEAD, rows, 1),
+    ].join("\n");
+  }
+
+  function provenance(
+    live: LiveFinding[],
+    resolvedIds: string[] = [],
+  ): RereviewProvenance {
+    return {
+      case: "C",
+      last_reviewed_head: OLD_HEAD,
+      last_head_source: "summary_marker",
+      discovery_range: `${OLD_HEAD}..${HEAD}`,
+      discovery_restricted: true,
+      discovery_skipped_empty_delta: false,
+      prior_findings: live.length,
+      settled_deterministically: 0,
+      verified: 0,
+      verification_capped: 0,
+      verification_triggers: {
+        applied: 0,
+        touched: 0,
+        overlap: 0,
+        verify_all: 0,
+      },
+      live,
+      resolved_verified: 0,
+      resolved_ids: resolvedIds,
+      returned: 0,
+      re_tiered: 0,
+    } as RereviewProvenance;
+  }
+
+  // A review comment as GitHub lists it. `line` null with an `original_line` is
+  // an outdated comment: the code it sat on is gone.
+  function threadComment(options: {
+    id: number;
+    claim: string;
+    markerLine: number;
+    liveLine: number | null;
+  }) {
+    return {
+      id: options.id,
+      user: "pr-hero",
+      body: `${findingMarker({
+        path: "src/a.ts",
+        line: options.markerLine,
+        headSha: OLD_HEAD,
+        claim: options.claim,
+      })}\n${options.claim}`,
+      path: "src/a.ts",
+      line: options.liveLine,
+      original_line: options.markerLine,
+      in_reply_to_id: null,
+    };
+  }
+
+  function reviewPostComments(
+    calls: RecordedCall[],
+  ): { path: string; line: number; body: string }[] {
+    return calls
+      .filter((c) => c.argv.join(" ").includes("pulls/42/reviews"))
+      .flatMap((c) => JSON.parse(c.stdin ?? "{}").comments ?? []);
+  }
+
+  async function post(options: {
+    rows: StateFinding[];
+    live: LiveFinding[];
+    comments: ReturnType<typeof threadComment>[];
+    findings: Finding[];
+    // GitHub refuses the review submission: the 422 recovery re-matches.
+    reviewRejected?: boolean;
+    // Priors this run verified gone: out of the live rows, in the priors.
+    verifiedGone?: StateFinding[];
+  }) {
+    const summaryBody = summaryWith(options.rows);
+    const { spawnFn, calls } = makeFakeGh([
+      headRefOidScript(HEAD),
+      {
+        match: ["issues/42/comments", "--paginate"],
+        response: {
+          stdout: ndjson([{ id: 1, user: "pr-hero", body: summaryBody }]),
+        },
+      },
+      {
+        match: ["pulls/42/comments", "--paginate"],
+        response: { stdout: ndjson(options.comments) },
+      },
+      {
+        match: ["pulls/42/reviews"],
+        response:
+          options.reviewRejected === true
+            ? { stderr: "gh: Unprocessable Entity (HTTP 422)", exitCode: 1 }
+            : { stdout: "" },
+      },
+    ]);
+    const outcome = await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({ findings: options.findings }),
+      diffPatch: diffAddingLines("src/a.ts", 200),
+      webUrl: undefined,
+      spawnFn,
+      rereview: provenance(
+        options.live,
+        (options.verifiedGone ?? []).map((row) => row.id),
+      ),
+      rereviewPriors: [...options.live, ...(options.verifiedGone ?? [])].map(
+        (row) => ({
+          id: row.id,
+          claim: row.claim,
+          locs: row.locs,
+        }),
+      ),
+    });
+    const posted =
+      options.reviewRejected === true ? [] : reviewPostComments(calls);
+    const bodies = summaryStdins(calls);
+    const finalSummary = bodies[bodies.length - 1] ?? "";
+    // What `crysk status` reads next: the summary this run wrote, the threads
+    // that were there, and one new thread per comment this run posted.
+    const status = buildPrStatus({
+      pr: 42,
+      head: HEAD,
+      nowMs: Date.parse("2026-12-05T12:00:00Z"),
+      statuses: [],
+      issueComments: [
+        { id: 1, user: CI_ADJUDICATOR_LOGIN, body: finalSummary },
+      ],
+      reviewComments: [
+        ...options.comments.map((c) => ({ ...c, user: CI_ADJUDICATOR_LOGIN })),
+        ...posted.map((c, i) => ({
+          id: 500 + i,
+          user: CI_ADJUDICATOR_LOGIN,
+          body: c.body,
+          path: c.path,
+          line: c.line,
+          in_reply_to_id: null,
+        })),
+      ],
+      writers: new Map([[CI_ADJUDICATOR_LOGIN, true]]),
+    });
+    return {
+      outcome,
+      posted,
+      finalSummary,
+      state: parseStateBlock(finalSummary),
+      status,
+    };
+  }
+
+  function rowA(locs: string[]): LiveFinding {
+    return {
+      ...stateFinding({
+        id: "R001",
+        sev: "CRITICAL",
+        tier: "blocking",
+        channel: "inline",
+        locs,
+        claim: CLAIM_A,
+      }),
+      status: "carried",
+    };
+  }
+
+  test("#597: a new blocking finding one line from a live finding's re-anchored thread gets its own thread", async () => {
+    // A was posted at 65; GitHub re-anchored its comment to live line 73. B is a
+    // different defect at 74: nine lines from A's row, one from A's comment.
+    const a = rowA(["src/a.ts:65"]);
+    const { posted, state, status } = await post({
+      rows: [a],
+      live: [a],
+      comments: [
+        threadComment({ id: 9, claim: CLAIM_A, markerLine: 65, liveLine: 73 }),
+      ],
+      findings: [
+        finding({ id: "F001", path: "src/a.ts", line: 74, claim: CLAIM_B }),
+      ],
+    });
+    expect(posted.map((c) => c.line)).toEqual([74]);
+    expect(state?.findings.map((f) => [f.id, f.claim])).toEqual([
+      ["R001", CLAIM_A],
+      ["R002", CLAIM_B],
+    ]);
+    const byId = new Map(status.findings.map((f) => [f.id, f.comment_id]));
+    expect(byId.get("R001")).toBe(9);
+    expect(byId.get("R002")).toBe(500);
+  });
+
+  test("#597 on a 422: the re-match keeps the new finding off the other thread, so it lands in Outside Diff", async () => {
+    const a = rowA(["src/a.ts:65"]);
+    const { outcome, finalSummary } = await post({
+      rows: [a],
+      live: [a],
+      comments: [
+        threadComment({ id: 9, claim: CLAIM_A, markerLine: 65, liveLine: 73 }),
+      ],
+      findings: [
+        finding({ id: "F001", path: "src/a.ts", line: 74, claim: CLAIM_B }),
+      ],
+      reviewRejected: true,
+    });
+    expect(outcome.reviewOutcome).toBe("demoted");
+    expect(outcome.droppedFindingIds).toEqual([]);
+    expect(outcome.outsideDiffCount).toBe(1);
+    expect(finalSummary).toContain("`src/a.ts:74`");
+  });
+
+  test("#574: a new finding next to an earlier finding's outdated thread, whose finding is gone, gets its own thread", async () => {
+    // The comment at 54 belonged to a finding an earlier review verified gone:
+    // no row of this run holds it. Two new findings sit at 56.
+    const { posted, state, status } = await post({
+      rows: [],
+      live: [],
+      comments: [
+        threadComment({
+          id: 9,
+          claim: CLAIM_A,
+          markerLine: 54,
+          liveLine: null,
+        }),
+      ],
+      findings: [
+        finding({ id: "F001", path: "src/a.ts", line: 56, claim: CLAIM_B }),
+        finding({
+          id: "F002",
+          path: "src/a.ts",
+          line: 56,
+          claim: "the regex backtracks on a long run of spaces",
+        }),
+      ],
+    });
+    expect(posted.map((c) => c.line)).toEqual([56, 56]);
+    expect(state?.findings.map((f) => f.id)).toEqual(["R001", "R002"]);
+    expect(status.findings.find((f) => f.id === "R001")?.comment_id).toBe(500);
+    expect(status.findings.find((f) => f.id === "R002")?.comment_id).toBe(501);
+  });
+
+  test("the same defect found again with new wording keeps its thread and posts nothing", async () => {
+    const a = rowA(["src/a.ts:65"]);
+    const { posted, state, status } = await post({
+      rows: [a],
+      live: [a],
+      comments: [
+        threadComment({ id: 9, claim: CLAIM_A, markerLine: 65, liveLine: 65 }),
+      ],
+      findings: [
+        finding({
+          id: "F001",
+          path: "src/a.ts",
+          line: 66,
+          claim: "two locales read and write the same cache entry",
+        }),
+      ],
+    });
+    expect(posted).toEqual([]);
+    expect(state?.findings.map((f) => f.id)).toEqual(["R001"]);
+    expect(status.findings.find((f) => f.id === "R001")?.comment_id).toBe(9);
+  });
+
+  test("a thread verified gone this run is not handed to a nearby live finding's re-find", async () => {
+    // R001 was verified gone; its thread sits at 65. R002 is carried, its row at
+    // 68 and its own thread drifted to 73. R002's defect, reworded, is found at
+    // 67: it takes R002's row, and the nearest thread is R001's. Bound without
+    // the retired rows, R002 would own R001's thread and the re-find would sit
+    // on a thread this run answers as verified gone.
+    const gone = stateFinding({
+      id: "R001",
+      sev: "CRITICAL",
+      tier: "blocking",
+      channel: "inline",
+      locs: ["src/a.ts:65"],
+      claim: CLAIM_A,
+    });
+    const carried: LiveFinding = {
+      ...stateFinding({
+        id: "R002",
+        sev: "CRITICAL",
+        tier: "blocking",
+        channel: "inline",
+        locs: ["src/a.ts:68"],
+        claim: CLAIM_B,
+      }),
+      status: "carried",
+    };
+    const { posted, state, status } = await post({
+      rows: [gone, carried],
+      live: [carried],
+      verifiedGone: [gone],
+      comments: [
+        threadComment({ id: 9, claim: CLAIM_A, markerLine: 65, liveLine: 65 }),
+        threadComment({ id: 10, claim: CLAIM_B, markerLine: 62, liveLine: 73 }),
+      ],
+      findings: [
+        finding({
+          id: "F001",
+          path: "src/a.ts",
+          line: 67,
+          claim: "the retry counter carries over from the previous request",
+        }),
+      ],
+    });
+    expect(posted.map((c) => c.line)).toEqual([67]);
+    expect(state?.findings.map((f) => f.id)).toEqual(["R002"]);
+    expect(status.findings.find((f) => f.id === "R002")?.comment_id).toBe(500);
+  });
+
+  // The known cost, pinned. State rows follow renames, not line shifts, so a
+  // finding whose code moved more than the window from its row does not pair
+  // with it: the merge appends a new row (it did before this fix too). Found
+  // again with new wording beside its drifted thread, it now gets a thread of
+  // its own for that new row, a visible duplicate, where it used to sit on the
+  // old thread with a row no reader could bind (comment_id null).
+  test("the same defect reworded beside its drifted thread, nine lines from its row, gets a thread for its new row", async () => {
+    const a = rowA(["src/a.ts:65"]);
+    const { posted, state, status } = await post({
+      rows: [a],
+      live: [a],
+      comments: [
+        threadComment({ id: 9, claim: CLAIM_A, markerLine: 65, liveLine: 73 }),
+      ],
+      findings: [
+        finding({
+          id: "F001",
+          path: "src/a.ts",
+          line: 73,
+          claim: "two locales read and write the same cache entry",
+        }),
+      ],
+    });
+    expect(posted.map((c) => c.line)).toEqual([73]);
+    expect(state?.findings.map((f) => f.id)).toEqual(["R001", "R002"]);
+    const byId = new Map(status.findings.map((f) => [f.id, f.comment_id]));
+    expect(byId.get("R001")).toBe(9);
+    expect(byId.get("R002")).toBe(500);
+  });
+
+  for (const order of [
+    "new finding first",
+    "re-found finding first",
+  ] as const) {
+    test(`a live finding found again keeps its thread next to a new one (${order})`, async () => {
+      // A's row spans 65-66 and its comment drifted to 73. The re-found A sits
+      // at 70 (it pairs with R001), the new B at 74 (it does not).
+      const a = rowA(["src/a.ts:65", "src/a.ts:66"]);
+      const refound = finding({
+        id: "F001",
+        path: "src/a.ts",
+        line: 70,
+        claim: "two locales read and write the same cache entry",
+      });
+      const fresh = finding({
+        id: "F002",
+        path: "src/a.ts",
+        line: 74,
+        claim: CLAIM_B,
+      });
+      const { posted, state, status } = await post({
+        rows: [a],
+        live: [a],
+        comments: [
+          threadComment({
+            id: 9,
+            claim: CLAIM_A,
+            markerLine: 65,
+            liveLine: 73,
+          }),
+        ],
+        findings:
+          order === "new finding first" ? [fresh, refound] : [refound, fresh],
+      });
+      expect(posted.map((c) => c.line)).toEqual([74]);
+      expect(state?.findings.map((f) => f.id)).toEqual(["R001", "R002"]);
+      const byId = new Map(status.findings.map((f) => [f.id, f.comment_id]));
+      expect(byId.get("R001")).toBe(9);
+      expect(byId.get("R002")).toBe(500);
+    });
+  }
 });

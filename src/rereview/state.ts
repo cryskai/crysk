@@ -895,13 +895,21 @@ export function stateBlockBudget(referenceBodyLength: number): number {
   );
 }
 
-export function mergeStateFindings(input: MergeStateInput): MergedState {
-  const priorIds = [
-    ...(input.previous?.findings ?? []).map((f) => f.id),
-    ...input.live.map((row) => row.id),
-    ...(input.retiredIds ?? []),
-  ];
-  let hw = Math.max(input.previous?.hw ?? 0, highestStableNumber(priorIds));
+type PairingInput = Omit<
+  MergeStateInput,
+  "reviews" | "stateBudget" | "fresh"
+> & { fresh: readonly GateSurvivor[] };
+
+// Which row each fresh finding takes over, by index: the candidate rows (this
+// run's live rows, plus the previous block's rows on a same-head re-post, with
+// released rows re-tiered) and the row index per paired fresh index. An
+// unpaired fresh finding gets a new row. Pure, and independent of the state
+// budget, so the post plan can ask it before the merge runs (pr/thread-owners.ts):
+// the thread a finding may keep is decided by the row it will hold.
+export function pairFreshWithRows(input: PairingInput): {
+  rows: LiveFinding[];
+  rowOfSurvivor: Map<number, number>;
+} {
   const rows: LiveFinding[] = input.live.map((row) => ({ ...row }));
   // S2 — same-head re-post: the previous block's rows join the candidates
   // BEFORE pairing, so a fresh survivor re-pairs to its earlier id instead of
@@ -929,9 +937,6 @@ export function mergeStateFindings(input: MergeStateInput): MergedState {
       rows[i] = { ...row, tier: "advisory" };
     }
   }
-  const touched = new Set<string>();
-  const freshIds: (string | undefined)[] = input.fresh.map(() => undefined);
-
   const pairs = pairBlockingSurvivors(
     input.fresh,
     rows.map((row) => ({ tier: row.tier, locs: row.locs })),
@@ -957,6 +962,19 @@ export function mergeStateFindings(input: MergeStateInput): MergedState {
     takenRows.add(pick);
     rowOfSurvivor.set(s, pick);
   }
+  return { rows, rowOfSurvivor };
+}
+
+export function mergeStateFindings(input: MergeStateInput): MergedState {
+  const priorIds = [
+    ...(input.previous?.findings ?? []).map((f) => f.id),
+    ...input.live.map((row) => row.id),
+    ...(input.retiredIds ?? []),
+  ];
+  let hw = Math.max(input.previous?.hw ?? 0, highestStableNumber(priorIds));
+  const { rows, rowOfSurvivor } = pairFreshWithRows(input);
+  const touched = new Set<string>();
+  const freshIds: (string | undefined)[] = input.fresh.map(() => undefined);
   for (const [s, finding] of input.fresh.entries()) {
     const locs = formatLocs(identityFromFinding(finding));
     const rowIndex = rowOfSurvivor.get(s);

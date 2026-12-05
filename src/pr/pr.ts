@@ -93,6 +93,7 @@ import {
   type PostPlan,
   parseHunkAnchors,
   resolvePostLine,
+  type ThreadOwners,
 } from "./inline";
 import { isBelowPostFloor, type PostMinSeverity } from "./post-floor";
 import {
@@ -108,6 +109,7 @@ import {
   type WorktreeDecision,
   worktreeDirty,
 } from "./preflight";
+import { threadOwners } from "./thread-owners";
 
 export const GRAPHQL_COMMENT_MAX_PAGES = 50;
 
@@ -2048,6 +2050,10 @@ export async function postPrReview(input: {
   // optional, so a caller cannot silently narrow it and reintroduce CRIT-A —
   // see ReviewSubmissionOutcome's WHY above for the failure this closes.
   allFindings: PrHeroFindingRef[];
+  // The plan's thread owners (pr/thread-owners.ts). The 422 re-match must
+  // decide as the plan did: without them a finding the plan kept off another
+  // finding's thread matches that thread again and is lost, not demoted.
+  owners?: ThreadOwners;
   webUrl?: string;
   // Who may have written the finding comments the 422 recovery re-reads.
   trust: MarkerTrust;
@@ -2129,6 +2135,7 @@ export async function postPrReview(input: {
     findings: input.allFindings,
     posted,
     headSha: input.headSha,
+    owners: input.owners,
   });
   const stillFreshIds = new Set(match.fresh.map((finding) => finding.id));
   return {
@@ -3058,6 +3065,15 @@ export async function resolveInlinePostPlan(input: {
   trust: MarkerTrust;
   spawnFn?: typeof Bun.spawn;
   postMinSeverity?: PostMinSeverity;
+  // The re-review this post publishes, and the priors it classified. With
+  // them the plan keeps each earlier thread for the finding of its own row
+  // (pr/thread-owners.ts); without them it matches on position, as before.
+  rereview?: RereviewProvenance;
+  rereviewPriors?: readonly {
+    id: string;
+    claim: string;
+    locs: readonly string[];
+  }[];
 }): Promise<{
   plan: PostPlan;
   previousHeadSha: string | undefined;
@@ -3075,6 +3091,9 @@ export async function resolveInlinePostPlan(input: {
   // resolved). See ReviewSubmissionOutcome's WHY in pr/pr.ts.
   findingRefs: PrHeroFindingRef[];
   posted: PostedFindingComment[];
+  // Who owns each earlier thread, threaded to postPrReview's 422 re-match so
+  // it decides as the plan did. Undefined when the plan matched on position.
+  owners: ThreadOwners | undefined;
   // The newest re-review closing comment already on the PR, hidden once this
   // run closes. Older ones were hidden by the runs that followed them.
   priorClosingCommentId: number | null;
@@ -3117,7 +3136,28 @@ export async function resolveInlinePostPlan(input: {
     const postLine = resolvePostLine(ref, anchors);
     return postLine === undefined ? ref : { ...ref, line: postLine };
   });
+  // WHY only with a re-review whose summary is still on the PR: the owners
+  // come from the rows that summary's run recorded. With the summary gone the
+  // post drops its re-review framing (postInlineFindings, priorSummaryVanished)
+  // and so does the plan; a first review has no earlier rows at all.
+  const summaryVanished =
+    input.rereview?.last_head_source === "summary_marker" &&
+    existingSummaryId === null;
+  const owners =
+    input.rereview === undefined || summaryVanished
+      ? undefined
+      : threadOwners({
+          rereview: input.rereview,
+          rereviewPriors: input.rereviewPriors ?? [],
+          previousState:
+            summaryBody === null ? null : parseStateBlock(summaryBody),
+          headSha: input.headSha,
+          refs: findingRefs,
+          findings: input.doc.findings,
+          posted,
+        });
   const plan = buildPostPlan({
+    owners,
     findings: findingRefs,
     anchors,
     posted,
@@ -3139,6 +3179,7 @@ export async function resolveInlinePostPlan(input: {
     summaryBody,
     findingRefs,
     posted,
+    owners,
     priorClosingCommentId,
   };
 }
@@ -3346,6 +3387,7 @@ export async function postInlineFindings(input: {
     summaryBody,
     findingRefs,
     posted,
+    owners,
     priorClosingCommentId,
   } = await resolveInlinePostPlan(input);
   const previousState =
@@ -3689,6 +3731,7 @@ export async function postInlineFindings(input: {
     // reintroduce the tie-dissolution bug; test/cli.test.ts's tie-repro
     // fails if this is ever swapped back to `reviewFindings`.
     allFindings: findingRefs,
+    owners,
     webUrl,
     trust,
     spawnFn,
