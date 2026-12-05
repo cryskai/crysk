@@ -72,7 +72,7 @@ for (const selector of ["relative", "absolute", "git-C"] as const)
           const path = new URL(request.url).pathname;
           let data: unknown = true;
           if (path === "/global/health")
-            data = { healthy: true, version: "1.18.30" };
+            data = { healthy: true, version: "1.19.6" };
           else if (path === "/doc") return new Response(doc);
           else if (path === "/mcp") data = {};
           else if (path === "/session")
@@ -163,8 +163,8 @@ for (const selector of ["relative", "absolute", "git-C"] as const)
         }) as typeof fetch;
         const client = createOpenCodeClient({
           observedIdentity: {
-            sdkVersion: "1.18.25",
-            serverVersion: "1.18.30",
+            sdkVersion: "1.19.6",
+            serverVersion: "1.19.6",
             executableSha256: evidenceSha256(bytes),
           },
           model: { providerID: "openai", modelID: "model" },
@@ -183,8 +183,8 @@ for (const selector of ["relative", "absolute", "git-C"] as const)
             qualifyOpenCodeServer(
               url,
               {
-                sdkVersion: "1.18.25",
-                serverVersion: "1.18.30",
+                sdkVersion: "1.19.6",
+                serverVersion: "1.19.6",
                 executablePath: executable,
                 executableSha256: createHash("sha256")
                   .update(bytes)
@@ -254,8 +254,8 @@ for (const selector of ["relative", "absolute", "git-C"] as const)
             runtime: [
               {
                 backend: "opencode",
-                sdkVersion: "1.18.25",
-                serverVersion: "1.18.30",
+                sdkVersion: "1.19.6",
+                serverVersion: "1.19.6",
                 executableSha256: evidenceSha256(bytes),
               },
             ],

@@ -301,13 +301,13 @@ describe("Task 2.1 RED: Route Admission & Transport Registry", () => {
       const registry = createDefaultTransportRegistry({
         mode: "conformance",
         observedOpenCodeIdentity: {
-          sdkVersion: "1.18.25",
-          serverVersion: "1.18.30",
+          sdkVersion: "1.19.6",
+          serverVersion: "1.19.6",
           executablePath: "/fixture",
           executableSha256: "fixture",
         },
-        sdkVersion: "1.18.25",
-        serverVersion: "1.18.30",
+        sdkVersion: "1.19.6",
+        serverVersion: "1.19.6",
         evidence: new Map([["opencode", completeEvidence]]),
         openCodeClient: {
           createSession: async () => ({ id: "sess-1" }),
@@ -677,8 +677,8 @@ describe("OpenCode transport factory derives usage billing mode from the credent
   function openCodeTransportFor(credentialKind?: CredentialKind) {
     const registry = createDefaultTransportRegistry({
       mode: "conformance",
-      sdkVersion: "1.18.25",
-      serverVersion: "1.18.30",
+      sdkVersion: "1.19.6",
+      serverVersion: "1.19.6",
       openCodeClient: idleClient,
       ...(credentialKind === undefined ? {} : { credentialKind }),
     });

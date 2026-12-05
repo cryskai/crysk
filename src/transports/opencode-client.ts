@@ -34,6 +34,8 @@ import type {
   OpenCodeClientSession,
   OpenCodeCreateSessionInput,
   OpenCodePollResult,
+  OpenCodeServerObservation,
+  OpenCodeSessionStatusObservation,
 } from "./opencode-sdk";
 import {
   formatPermissionRejectFailureDetail,
@@ -1983,6 +1985,25 @@ function describeSdkError(error: unknown): string {
   }
 }
 
+// The session's own status as `/session/status` reported it, for the transport's silence
+// diagnosis (OpenCodeFailureCause). Absence from the map is the idle boundary (see the
+// #127 note in pollStatus), so it reads as idle here too; the transport only ever asks
+// whether the LAST read was a retry, and for the provider's message when it was.
+function sessionStatusObservation(
+  status: unknown,
+): OpenCodeSessionStatusObservation {
+  const record = asRecord(status);
+  if (record?.type === "retry") {
+    return {
+      type: "retry",
+      ...(typeof record.message === "string" && record.message.length > 0
+        ? { message: record.message }
+        : {}),
+    };
+  }
+  return { type: record?.type === "busy" ? "busy" : "idle" };
+}
+
 export interface CreateOpenCodeClientOptions {
   readonly loadSdk: () => Promise<OpenCodeSdkLike>;
   /** Injected only for deterministic protocol fixtures; production IDs match ^msg. */
@@ -2379,6 +2400,24 @@ export function createOpenCodeClient(
   // Sharing one server is what created this hazard; per-session servers could
   // not have had it.
   let establishing = 0;
+  // What the server looked like at the instant a createSession failed, keyed like
+  // `captures`. The unwind below closes an idle server before the transport's catch can
+  // ask about it, and a closed server answers "exited" because WE closed it and has
+  // nothing left to say, so the one moment the answer is true is the moment of failure.
+  // Consumed (deleted) by the one observeServer call the transport makes for that attempt.
+  const failedCreationObservations = new Map<
+    string,
+    OpenCodeServerObservation
+  >();
+
+  // The live shared server, or nothing when none is up. Never touches the process.
+  function observeLiveServer(): OpenCodeServerObservation | undefined {
+    if (server === undefined) return undefined;
+    return {
+      exited: server.exitedUnexpectedly?.() ?? false,
+      logTail: server.recentLog?.() ?? "",
+    };
+  }
 
   function stateFor(session: OpenCodeClientSession): SessionState {
     const state = states.get(session.id);
@@ -2409,6 +2448,15 @@ export function createOpenCodeClient(
       const collector = captures.get(key);
       captures.delete(key);
       return collector?.snapshot();
+    },
+    observeServer(sessionId, attempt) {
+      const key = `${sessionId}:${attempt}`;
+      const atFailure = failedCreationObservations.get(key);
+      if (atFailure !== undefined) {
+        failedCreationObservations.delete(key);
+        return atFailure;
+      }
+      return observeLiveServer();
     },
     async createSession(
       input: OpenCodeCreateSessionInput,
@@ -2981,6 +3029,25 @@ export function createOpenCodeClient(
         // was a hunter narrating tool use it never performed.
         return { id: sessionId, toolMap: Object.freeze(tools) };
       } catch (error) {
+        // FIRST, before any await: the `finally` below closes an idle server, and this
+        // is the failure the incident's final attempt ended on (qualification gave up).
+        if (input.correlation !== undefined) {
+          const atFailure = observeLiveServer();
+          if (atFailure !== undefined) {
+            // Bounded: an attempt the transport already gave up on (setup deadline,
+            // cancel) never collects its entry, and one stale entry per attempt must not
+            // accumulate over a long run.
+            if (failedCreationObservations.size >= 16) {
+              const oldest = failedCreationObservations.keys().next().value;
+              if (oldest !== undefined)
+                failedCreationObservations.delete(oldest);
+            }
+            failedCreationObservations.set(
+              `${input.correlation.sessionId}:${input.correlation.attempt}`,
+              atFailure,
+            );
+          }
+        }
         // #128 opened subscribe() before tool.ids. If enumeration fails, the
         // pump never starts, so this is the only chance to close the global
         // SSE. `return()` on a never-started iterator is how AsyncIterable
@@ -3133,6 +3200,11 @@ export function createOpenCodeClient(
       signal?.throwIfAborted();
       state.evidence.record("status", { sessionId: session.id, statuses });
       const statusRecord = asRecord(statuses?.[session.id]);
+      // What this read saw, handed to the transport on every `pending` below so a later
+      // silence can say whether the provider was retrying and what it said. Nothing here
+      // changes a decision: the account-limit branch still returns `failed`, and `retry`
+      // still means the provider is working.
+      const sessionStatus = sessionStatusObservation(statusRecord);
       // #157: checked BEFORE "retry means still working" below, and it is
       // its own second observer of the same fact the stream carries when it
       // is still alive to carry it — see mapOpenCodeEvents's "session.status"
@@ -3225,7 +3297,7 @@ export function createOpenCodeClient(
             };
           }
           if (hasOutstandingTools(state.turn)) {
-            return { kind: "pending" };
+            return { kind: "pending", sessionStatus };
           }
 
           if (reconciled.terminalProof !== undefined) {
@@ -3266,7 +3338,7 @@ export function createOpenCodeClient(
       if (state.failure !== undefined) {
         return { kind: "failed", detail: state.failure };
       }
-      return { kind: "pending" };
+      return { kind: "pending", sessionStatus };
     },
 
     async abort(session: OpenCodeClientSession): Promise<void> {

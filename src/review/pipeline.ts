@@ -152,6 +152,7 @@ import { claudeSessionTracePath } from "../execution/claude-session-trace";
 import {
   effortApplied,
   type FailureCredential,
+  type OpenCodeFailureCause,
   type TransportFailureCause,
 } from "../execution/contracts";
 import type { FailureCause } from "../execution/failure-policy";
@@ -562,6 +563,19 @@ export function stepFailureReason(witness: string): string | undefined {
   return last.length <= FAILURE_REASON_MAX_CHARS
     ? last
     : `${last.slice(0, FAILURE_REASON_MAX_CHARS - 1)}…`;
+}
+
+// The reason a failed step's progress event carries. The transport's own one-line
+// explanation (StepResult.failureDetail, e.g. "OpenCode server stopped responding...")
+// wins over the last stderr line: that line is whatever the witness ended with, and for an
+// OpenCode silence it is the generic "provider stream delivered no content" for every
+// cause alike. It goes through the same redaction and cap as the witness (failureDetailOf),
+// and a step with no detail, or one that cleans to nothing, keeps the witness line it had.
+function stepResultReason(result: StepResult): string | undefined {
+  return (
+    failureDetailOf(result.failureDetail) ??
+    stepFailureReason(result.stderrTail)
+  );
 }
 
 // A runner rejection carries its reason in the error, not in a StepResult.
@@ -2166,7 +2180,7 @@ async function execute(
           durationMs: Date.now() - startedAt,
           ...(result.status === "ok"
             ? {}
-            : failureReasonField(stepFailureReason(result.stderrTail))),
+            : failureReasonField(stepResultReason(result))),
         });
       },
       (error) => {
@@ -2298,7 +2312,7 @@ async function execute(
             ...(drafts === undefined ? {} : { drafts }),
             ...(result.status === "ok"
               ? {}
-              : failureReasonField(stepFailureReason(result.stderrTail))),
+              : failureReasonField(stepResultReason(result))),
           });
         },
         (error) =>
@@ -4037,6 +4051,11 @@ export interface HunterFailure {
   readonly model?: string;
   // The transport's one-line explanation, redacted and capped (see failureDetailOf).
   readonly detail?: string;
+  // Why an OpenCode step produced nothing, as the closed set the transport diagnosed (the
+  // step's opencodeCause). A typed fact the CI advice reads, never recovered from `detail`:
+  // the detail is text and may be reworded or carry the provider's own words. Absent on a
+  // Claude route and whenever the transport gave none.
+  readonly opencodeCause?: OpenCodeFailureCause;
   // The secret the hunter ran on, when its transport named one.
   readonly credential?: FailureCredential;
 }
@@ -4066,6 +4085,9 @@ function hunterFailureOf(
     ...(provider ? { provider } : {}),
     ...(model ? { model } : {}),
     ...(detail === undefined ? {} : { detail }),
+    ...(result?.opencodeCause === undefined
+      ? {}
+      : { opencodeCause: result.opencodeCause }),
     ...(result?.failureCredential === undefined
       ? {}
       : { credential: result.failureCredential }),

@@ -1949,22 +1949,22 @@ describe("isBlockingPromptRequest (pure predicate)", () => {
 });
 
 describe("OpenCode bounded version admission policy (OA1b)", () => {
-  test("admits exact SDK 1.18.25 and server 1.18.30 pair", async () => {
+  test("admits exact SDK 1.19.6 and server 1.19.6 pair", async () => {
     const {
       admitOpenCodeVersionPair,
       SUPPORTED_OPENCODE_SDK_VERSION,
       SUPPORTED_OPENCODE_SERVER_VERSION,
     } = await import("../../src/transport-registry");
     const admitted = admitOpenCodeVersionPair({
-      sdkVersion: "1.18.25",
-      serverVersion: "1.18.30",
+      sdkVersion: "1.19.6",
+      serverVersion: "1.19.6",
     });
     expect(admitted).toEqual({
-      sdkVersion: "1.18.25",
-      serverVersion: "1.18.30",
+      sdkVersion: "1.19.6",
+      serverVersion: "1.19.6",
     });
-    expect(SUPPORTED_OPENCODE_SDK_VERSION).toBe("1.18.25");
-    expect(SUPPORTED_OPENCODE_SERVER_VERSION).toBe("1.18.30");
+    expect(SUPPORTED_OPENCODE_SDK_VERSION).toBe("1.19.6");
+    expect(SUPPORTED_OPENCODE_SERVER_VERSION).toBe("1.19.6");
   });
 
   test("rejects unsupported, malformed, or missing versions explicitly without auto-upgrade", async () => {
@@ -1979,16 +1979,18 @@ describe("OpenCode bounded version admission policy (OA1b)", () => {
         RegExp | typeof OpenCodeVersionAdmissionError,
       ]
     > = [
-      ["1.18.23", "1.18.30", OpenCodeVersionAdmissionError],
-      ["1.18.26", "1.18.30", unsupp],
-      ["1.18.25", "1.18.23", OpenCodeVersionAdmissionError],
-      ["1.18.25", "1.18.31", unsupp],
-      ["1.18", "1.18.30", unsupp],
-      ["^1.18.25", "1.18.30", unsupp],
-      ["1.18.25", "latest", unsupp],
-      ["", "1.18.30", miss],
-      [undefined, "1.18.30", miss],
-      ["1.18.25", undefined, miss],
+      ["1.19.4", "1.19.6", OpenCodeVersionAdmissionError],
+      ["1.19.7", "1.19.6", unsupp],
+      ["1.19.6", "1.19.4", OpenCodeVersionAdmissionError],
+      ["1.19.6", "1.19.7", unsupp],
+      // The previous pin (SDK 1.18.25 / server 1.18.30) is refused as a pair.
+      ["1.18.25", "1.18.30", unsupp],
+      ["1.19", "1.19.6", unsupp],
+      ["^1.19.6", "1.19.6", unsupp],
+      ["1.19.6", "latest", unsupp],
+      ["", "1.19.6", miss],
+      [undefined, "1.19.6", miss],
+      ["1.19.6", undefined, miss],
     ];
     for (const [sdk, server, err] of rejectedCases) {
       expect(() =>
@@ -2014,7 +2016,7 @@ describe("OpenCode bounded version admission policy (OA1b)", () => {
     expect(() =>
       registry.get("opencode", {
         openCodeClient: {} as never,
-        sdkVersion: "1.18.25",
+        sdkVersion: "1.19.6",
         serverVersion: "" as never,
       }),
     ).toThrow(OpenCodeVersionAdmissionError);
@@ -2023,7 +2025,7 @@ describe("OpenCode bounded version admission policy (OA1b)", () => {
       registry.get("opencode", {
         openCodeClient: {} as never,
         sdkVersion: "" as never,
-        serverVersion: "1.18.30",
+        serverVersion: "1.19.6",
       }),
     ).toThrow(OpenCodeVersionAdmissionError);
   });
@@ -2194,7 +2196,7 @@ describe("OpenCode SDK import plan", () => {
       await writeFile(
         path.join(packageDir, "package.json"),
         JSON.stringify({
-          version: "1.18.25",
+          version: "1.19.6",
           exports: { "./v2/client": { import: "./dist/v2/client.js" } },
         }),
       );
@@ -2208,7 +2210,7 @@ describe("OpenCode SDK import plan", () => {
           mode: "compiled",
           nodeModulesDir,
         }),
-      ).toBe("1.18.25");
+      ).toBe("1.19.6");
       const sdk = await loadOpenCodeSdk({ mode: "compiled", nodeModulesDir });
       expect(typeof sdk.createOpencodeClient).toBe("function");
       expect(
@@ -2236,7 +2238,7 @@ describe("OpenCode SDK import plan", () => {
       await writeFile(
         packageJsonPath,
         JSON.stringify({
-          version: "1.18.25",
+          version: "1.19.6",
           exports: { "./v2/client": { import: "./dist/v2/client.js" } },
         }),
       );
@@ -2256,7 +2258,7 @@ describe("OpenCode SDK import plan", () => {
           nodeModulesDir,
           importSpecifier,
         }),
-      ).toBe("1.18.25");
+      ).toBe("1.19.6");
       const sdk = await loadOpenCodeSdk({
         mode: "npm",
         nodeModulesDir,
@@ -2313,13 +2315,13 @@ describe("OpenCode SDK import plan", () => {
           nodeModulesDir,
         }),
       ).toBe("1.0.0");
-      await writeFile(packageJsonPath, JSON.stringify({ version: "1.18.25" }));
+      await writeFile(packageJsonPath, JSON.stringify({ version: "1.19.6" }));
       expect(
         await readInstalledOpenCodeSdkVersion({
           mode: "compiled",
           nodeModulesDir,
         }),
-      ).toBe("1.18.25");
+      ).toBe("1.19.6");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -3806,8 +3808,8 @@ describe("Legacy U6 witnesses are unqualified without actual observations", () =
         sessionId: "sess-1",
         userMessageId: "msg-user-1",
         gitCommitSha: "deadbeefcafebabe",
-        sdkVersion: "1.18.25",
-        serverVersion: "1.18.30",
+        sdkVersion: "1.19.6",
+        serverVersion: "1.19.6",
         route: {
           provider: "openai",
           modelSnapshot: "gpt-5.6-luna",

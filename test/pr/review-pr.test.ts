@@ -304,6 +304,52 @@ describe("recordPipelineOutcome carries each failed hunter's cause", () => {
     });
   });
 
+  test("the record carries each hunter's OpenCode cause, and drops a value outside the vocabulary", () => {
+    const dir = outcomeDir();
+    recordPipelineOutcome(
+      {
+        sessionFailed: true,
+        hunterFailures: [
+          {
+            name: "hunter-a",
+            detail: "OpenCode server stopped responding to HTTP requests",
+            opencodeCause: "server_unresponsive",
+          },
+          { name: "hunter-b", opencodeCause: "provider_quiet" },
+          { name: "hunter-c", opencodeCause: "server_melted" as never },
+          { name: "hunter-d" },
+        ],
+      },
+      SHA,
+      { CRYSK_OUTCOME_DIR: dir },
+    );
+    const written = readFileSync(path.join(dir, CLI_RECORD_FILE), "utf8");
+    // The key the publisher and the trace read, spelled as the record spells it.
+    expect(JSON.parse(written).hunter_failures).toEqual([
+      {
+        detail: "OpenCode server stopped responding to HTTP requests",
+        opencode_cause: "server_unresponsive",
+      },
+      { opencode_cause: "provider_quiet" },
+      {},
+      {},
+    ]);
+    expect(parseCliRecord(written)).toEqual({
+      v: 1,
+      outcome: "hunters-failed",
+      head_sha: SHA,
+      hunter_failures: [
+        {
+          detail: "OpenCode server stopped responding to HTTP requests",
+          opencode_cause: "server_unresponsive",
+        },
+        { opencode_cause: "provider_quiet" },
+        {},
+        {},
+      ],
+    });
+  });
+
   test("a failure with no transport cause is recorded as an entry without one", () => {
     const dir = outcomeDir();
     recordPipelineOutcome(
