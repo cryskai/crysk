@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { qualifyOpenCodeServer } from "../../src/transports/opencode-admission";
 
 const identity = {
-  sdkVersion: "1.18.25",
-  serverVersion: "1.18.30",
+  sdkVersion: "1.19.6",
+  serverVersion: "1.19.6",
   executablePath: "/unused",
   executableSha256: "test",
 };
@@ -15,7 +15,7 @@ const FAST = { healthDeadlineMs: 20, docDeadlineMs: 40, backoffMs: [1, 1] };
 const URL_BASE = "http://unused.invalid";
 
 const healthy = () =>
-  new Response(JSON.stringify({ healthy: true, version: "1.18.30" }));
+  new Response(JSON.stringify({ healthy: true, version: "1.19.6" }));
 const contract = async () =>
   new Response(
     await readFile(
@@ -54,7 +54,7 @@ describe("qualifyOpenCodeServer retries transport failures only", () => {
       fetcher,
       FAST,
     );
-    expect(result.serverVersion).toBe("1.18.30");
+    expect(result.serverVersion).toBe("1.19.6");
     expect(calls).toEqual(["/global/health", "/doc", "/doc"]);
   });
 

@@ -45,6 +45,10 @@ import {
 } from "./transports/opencode-client";
 import type { OpenCodeMcpConfig } from "./transports/opencode-mcp";
 import {
+  SUPPORTED_OPENCODE_SDK_VERSION,
+  SUPPORTED_OPENCODE_SERVER_VERSION,
+} from "./transports/opencode-pins";
+import {
   type OpenCodeClientLike,
   OpenCodeSdkTransport,
 } from "./transports/opencode-sdk";
@@ -324,8 +328,7 @@ export async function readInstalledOpenCodeSdkVersion(options?: {
 
 export class RouteAdmissionError extends Error {}
 
-export const SUPPORTED_OPENCODE_SDK_VERSION = "1.18.25" as const;
-export const SUPPORTED_OPENCODE_SERVER_VERSION = "1.18.30" as const;
+export { SUPPORTED_OPENCODE_SDK_VERSION, SUPPORTED_OPENCODE_SERVER_VERSION };
 
 // WHY a reason: this one class covers two refusals with different causes. "version"
 // is a pinned pair the runtime does not match, and it is the default. "identity" is an

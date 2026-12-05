@@ -226,20 +226,18 @@ function checkOpenCodeSdkLoad(
   repo: string,
   claudeStubDir: string,
 ): boolean {
-  // @opencode-ai/sdk is an OPTIONAL dependency (package.json
-  // optionalDependencies), and `bun install --frozen-lockfile` — the only
-  // install command either ci.yml or release.yml runs, with no
-  // `--no-optional` anywhere — installs optional dependencies by default. So
-  // both workflows that run this file always have it, and a silent skip here
-  // would be exactly the "gate that always finds a way to pass" pattern that
-  // let v1.0.0 ship a broken `review` past a fully green run: fail loudly
-  // instead.
+  // @opencode-ai/sdk is a regular dependency (package.json dependencies), so
+  // `bun install --frozen-lockfile` — the only install command either ci.yml
+  // or release.yml runs — always installs it. So both workflows that run this
+  // file always have it, and a silent skip here would be exactly the "gate
+  // that always finds a way to pass" pattern that let v1.0.0 ship a broken
+  // `review` past a fully green run: fail loudly instead.
   if (!existsSync(OPENCODE_SDK_PACKAGE_DIR)) {
     return check(
       "opencode SDK load: repo's own node_modules has @opencode-ai/sdk",
       false,
-      `not found at ${OPENCODE_SDK_PACKAGE_DIR} — is it still an ` +
-        "optionalDependency, and did `bun install` run without --no-optional?",
+      `not found at ${OPENCODE_SDK_PACKAGE_DIR} — is it still a ` +
+        "dependency in package.json, and did `bun install` run?",
     );
   }
 
@@ -283,7 +281,7 @@ function checkOpenCodeSdkLoad(
     // imports the SDK (the OpenCode server/SDK identity pairing) — see the
     // header comment above for why it is never executed past that.
     const opencodeStub = path.join(opencodeStubDir, "opencode");
-    writeFileSync(opencodeStub, '#!/bin/sh\necho "1.18.30"\nexit 0\n');
+    writeFileSync(opencodeStub, '#!/bin/sh\necho "1.19.6"\nexit 0\n');
     chmodSync(opencodeStub, 0o755);
 
     const env = {

@@ -13,8 +13,8 @@ import {
 import { flush } from "../support/flush";
 
 const identity = {
-  sdkVersion: "1.18.25",
-  serverVersion: "1.18.30",
+  sdkVersion: "1.19.6",
+  serverVersion: "1.19.6",
   executablePath: "/unused",
   executableSha256: "test",
 };
@@ -42,7 +42,7 @@ test("actual health and contract both required before qualification", async () =
     return new Response(
       String(url).endsWith("/doc")
         ? doc
-        : JSON.stringify({ healthy: true, version: "1.18.30" }),
+        : JSON.stringify({ healthy: true, version: "1.19.6" }),
     );
   }) as typeof fetch;
   await qualifyOpenCodeServer(
@@ -137,7 +137,7 @@ describe("observed SDK absence is not a version mismatch", () => {
           { absolutePath: path, verifiedExecutionPath: path, sha256 },
           undefined,
           {
-            spawn: fakeSpawnReturningVersion("1.18.30"),
+            spawn: fakeSpawnReturningVersion("1.19.6"),
             sdkVersion: async () => undefined,
           },
         );
@@ -149,7 +149,7 @@ describe("observed SDK absence is not a version mismatch", () => {
         "Unsupported observed OpenCode pair",
       );
       expect((caught as Error).message).toContain("crysk upgrade --reconcile");
-      expect((caught as Error).message).toContain("@opencode-ai/sdk@1.18.25");
+      expect((caught as Error).message).toContain("@opencode-ai/sdk@1.19.6");
       expect((caught as Error).message).toContain("~/.crysk/node_modules");
       expect((caught as Error).message).not.toContain("/$bunfs");
       expect((caught as Error).message).not.toContain("undefined");
@@ -164,7 +164,7 @@ describe("observed SDK absence is not a version mismatch", () => {
           { absolutePath: path, verifiedExecutionPath: path, sha256 },
           undefined,
           {
-            spawn: fakeSpawnReturningVersion("1.18.30"),
+            spawn: fakeSpawnReturningVersion("1.19.6"),
             sdkVersion: async () => "   ",
           },
         );
@@ -179,8 +179,9 @@ describe("observed SDK absence is not a version mismatch", () => {
   });
 
   test.each([
-    ["1.18.24", "1.18.30"],
-    ["1.18.25", "1.18.29"],
+    ["1.19.5", "1.19.6"],
+    ["1.19.6", "1.19.5"],
+    ["1.18.25", "1.18.30"],
   ])(
     "a genuinely mismatched pair (sdk %s / server %s) keeps today's error, unchanged",
     async (sdkVersion, serverVersion) => {
@@ -243,7 +244,7 @@ test.each(["timeout", "bytes", "abort"])(
           sha256: createHash("sha256").update("fake").digest("hex"),
         },
         ctrl.signal,
-        { spawn, timeoutMs: 10, sdkVersion: async () => "1.18.25" },
+        { spawn, timeoutMs: 10, sdkVersion: async () => "1.19.6" },
       );
       if (mode === "abort") setTimeout(() => ctrl.abort(), 5);
       await expect(work).rejects.toThrow();
@@ -298,7 +299,7 @@ test.each(["valid", "wrong-version", "missing-doc", "wrong-cwd"])(
       if (path === "/global/health")
         data = {
           healthy: true,
-          version: mode === "wrong-version" ? "9.9.9" : "1.18.30",
+          version: mode === "wrong-version" ? "9.9.9" : "1.19.6",
         };
       else if (path === "/doc")
         return new Response(doc, {

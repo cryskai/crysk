@@ -331,6 +331,14 @@ export async function launchOpenCodeServer(
   const childEnv: Record<string, string> = {
     ...env,
     OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+    // #617/#618: OpenCode also installs `@opencode-ai/plugin` into every
+    // project config dir it finds — the reviewed repo's own `.opencode/` —
+    // in-process, which wedged the 1.18.30 server exactly like the empty
+    // global config dir (see writeOpenCodeConfigStub in credential-broker.ts)
+    // and wrote `.gitignore`/`node_modules` into the reviewed worktree.
+    // Ignoring project config also keeps a reviewed repo's opencode.json
+    // from configuring the process that holds the credential.
+    OPENCODE_DISABLE_PROJECT_CONFIG: "1",
   };
 
   const proc = spawnFn(openCodeServerArgv(verifiedBinaryPath, hostname), {

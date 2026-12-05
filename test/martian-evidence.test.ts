@@ -87,12 +87,12 @@ async function realAttemptFixture(
         attempt: request.attempt,
       });
       c.record("runtime_identity", {
-        sdkVersion: "1.18.25",
-        serverVersion: "1.18.30",
+        sdkVersion: "1.19.6",
+        serverVersion: "1.19.6",
         executableSha256: evidenceSha256("fixture-binary"),
       });
       c.record("server_qualification", {
-        serverVersion: "1.18.30",
+        serverVersion: "1.19.6",
         consumedContractSha256: "a".repeat(64),
         openApiDocumentSha256: "b".repeat(64),
       });
@@ -199,7 +199,7 @@ async function realAttemptFixture(
       {
         backend,
         ...(backend === "opencode"
-          ? { sdkVersion: "1.18.25", serverVersion: "1.18.30" }
+          ? { sdkVersion: "1.19.6", serverVersion: "1.19.6" }
           : {}),
         executableSha256: evidenceSha256("fixture-binary"),
       },
@@ -522,7 +522,7 @@ test("positive OpenCode frozen identity supplies the actual installed SDK reader
   const script = path.join(root, "test.ts");
   await writeFile(
     script,
-    `import {mock} from 'bun:test';import * as admission from ${JSON.stringify(path.join(import.meta.dir, "../src/transports/opencode-admission.ts"))};mock.module(${JSON.stringify(path.join(import.meta.dir, "../src/config/config.ts"))},()=>({loadEffectiveConfig:async()=>({effective:{}})}));mock.module(${JSON.stringify(path.join(import.meta.dir, "../src/transports/opencode-admission.ts"))},()=>({...admission,observeOpenCodeExecutable:async(executable,signal,deps)=>{const sdkVersion=await deps?.sdkVersion?.();if(sdkVersion!=='1.18.25')throw Error('SDK reader missing');return {sdkVersion,serverVersion:'1.18.30',executableSha256:executable.sha256};}}));Bun.which=()=>${JSON.stringify(path.join(root, "binary"))};Bun.spawnSync=(argv)=>({exitCode:0,stdout:Buffer.from(argv.includes('ls-files')?'':'fixture-head'),stderr:Buffer.from('')});Bun.spawn=()=>{throw Error('No inference')};globalThis.fetch=()=>{throw Error('No network')};const {freezeBenchmarkIdentity}=await import(${JSON.stringify(modulePath)});const result=await freezeBenchmarkIdentity(${JSON.stringify({ engineRoot: root, repo: root, agentsDir: agents, gotchasPath: path.join(root, "gotchas.md"), pr: 1, headSha: "head", baseSha: "base", model: "opencode:openai/model" })});console.log(JSON.stringify(result));`,
+    `import {mock} from 'bun:test';import * as admission from ${JSON.stringify(path.join(import.meta.dir, "../src/transports/opencode-admission.ts"))};mock.module(${JSON.stringify(path.join(import.meta.dir, "../src/config/config.ts"))},()=>({loadEffectiveConfig:async()=>({effective:{}})}));mock.module(${JSON.stringify(path.join(import.meta.dir, "../src/transports/opencode-admission.ts"))},()=>({...admission,observeOpenCodeExecutable:async(executable,signal,deps)=>{const sdkVersion=await deps?.sdkVersion?.();if(sdkVersion!=='1.19.6')throw Error('SDK reader missing');return {sdkVersion,serverVersion:'1.19.6',executableSha256:executable.sha256};}}));Bun.which=()=>${JSON.stringify(path.join(root, "binary"))};Bun.spawnSync=(argv)=>({exitCode:0,stdout:Buffer.from(argv.includes('ls-files')?'':'fixture-head'),stderr:Buffer.from('')});Bun.spawn=()=>{throw Error('No inference')};globalThis.fetch=()=>{throw Error('No network')};const {freezeBenchmarkIdentity}=await import(${JSON.stringify(modulePath)});const result=await freezeBenchmarkIdentity(${JSON.stringify({ engineRoot: root, repo: root, agentsDir: agents, gotchasPath: path.join(root, "gotchas.md"), pr: 1, headSha: "head", baseSha: "base", model: "opencode:openai/model" })});console.log(JSON.stringify(result));`,
   );
   const proc = Bun.spawn([process.execPath, script], {
     stdout: "pipe",
@@ -532,7 +532,7 @@ test("positive OpenCode frozen identity supplies the actual installed SDK reader
   const stderr = await new Response(proc.stderr).text();
   expect({ code: await proc.exited, stderr }).toMatchObject({ code: 0 });
   const result = JSON.parse(stdout);
-  expect(result.runtime[0].sdkVersion).toBe("1.18.25");
+  expect(result.runtime[0].sdkVersion).toBe("1.19.6");
   expect(result.requiredSteps).toEqual(["hunter-general"]);
 });
 
@@ -572,7 +572,7 @@ test("frozen identity routes come from the config's models, not the frontmatter"
   const script = path.join(root, "test.ts");
   await writeFile(
     script,
-    `import {mock} from 'bun:test';import * as config from ${JSON.stringify(configPath)};import * as admission from ${JSON.stringify(admissionPath)};mock.module(${JSON.stringify(configPath)},()=>({...config,loadEffectiveConfig:async()=>({effective:{models:{default:['opencode:openai/gpt-x']}}})}));mock.module(${JSON.stringify(admissionPath)},()=>({...admission,observeOpenCodeExecutable:async(executable)=>({sdkVersion:'1.18.25',serverVersion:'1.18.30',executableSha256:executable.sha256})}));Bun.which=()=>${JSON.stringify(path.join(root, "binary"))};Bun.spawnSync=(argv)=>({exitCode:0,stdout:Buffer.from(argv.includes('ls-files')?'':'fixture-head'),stderr:Buffer.from('')});Bun.spawn=()=>{throw Error('No inference')};globalThis.fetch=()=>{throw Error('No network')};const {freezeBenchmarkIdentity}=await import(${JSON.stringify(modulePath)});const routed=await freezeBenchmarkIdentity(${JSON.stringify(input)});const split=await freezeBenchmarkIdentity(${JSON.stringify({ ...input, refuterModel: "opus" })});console.log(JSON.stringify({routed,split}));`,
+    `import {mock} from 'bun:test';import * as config from ${JSON.stringify(configPath)};import * as admission from ${JSON.stringify(admissionPath)};mock.module(${JSON.stringify(configPath)},()=>({...config,loadEffectiveConfig:async()=>({effective:{models:{default:['opencode:openai/gpt-x']}}})}));mock.module(${JSON.stringify(admissionPath)},()=>({...admission,observeOpenCodeExecutable:async(executable)=>({sdkVersion:'1.19.6',serverVersion:'1.19.6',executableSha256:executable.sha256})}));Bun.which=()=>${JSON.stringify(path.join(root, "binary"))};Bun.spawnSync=(argv)=>({exitCode:0,stdout:Buffer.from(argv.includes('ls-files')?'':'fixture-head'),stderr:Buffer.from('')});Bun.spawn=()=>{throw Error('No inference')};globalThis.fetch=()=>{throw Error('No network')};const {freezeBenchmarkIdentity}=await import(${JSON.stringify(modulePath)});const routed=await freezeBenchmarkIdentity(${JSON.stringify(input)});const split=await freezeBenchmarkIdentity(${JSON.stringify({ ...input, refuterModel: "opus" })});console.log(JSON.stringify({routed,split}));`,
   );
   const proc = Bun.spawn([process.execPath, script], {
     stdout: "pipe",

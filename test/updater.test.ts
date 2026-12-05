@@ -376,7 +376,7 @@ describe("reconcileUpgrade installs the OpenCode SDK only when a model needs it"
       const result = await quietReconcile(fixture.home, {
         readSdkVersion: async () => {
           reads += 1;
-          return reads < 3 ? undefined : "1.18.25";
+          return reads < 3 ? undefined : SUPPORTED_OPENCODE_SDK_VERSION;
         },
         which: (bin) => (bin === "npm" ? "/usr/bin/npm" : null),
         spawnInstaller: async (next) => {
@@ -408,7 +408,7 @@ describe("reconcileUpgrade installs the OpenCode SDK only when a model needs it"
     try {
       let spawned = false;
       const result = await quietReconcile(fixture.home, {
-        readSdkVersion: async () => "1.18.25",
+        readSdkVersion: async () => SUPPORTED_OPENCODE_SDK_VERSION,
         spawnInstaller: async () => {
           spawned = true;
           return { code: 0, stderr: "" };
@@ -433,7 +433,7 @@ describe("reconcileUpgrade installs the OpenCode SDK only when a model needs it"
       await writeFile(
         path.join(packageDir, "package.json"),
         JSON.stringify({
-          version: "1.18.25",
+          version: SUPPORTED_OPENCODE_SDK_VERSION,
           exports: { "./v2": { import: "./dist/v2/index.js" } },
         }),
       );
@@ -578,7 +578,8 @@ describe("reconcileUpgrade installs the OpenCode SDK only when a model needs it"
       await writeFile(lockPath, `${held.pid}\n`);
       let spawned = false;
       const result = await quietReconcile(fixture.home, {
-        readSdkVersion: async () => (spawned ? "1.18.25" : undefined),
+        readSdkVersion: async () =>
+          spawned ? SUPPORTED_OPENCODE_SDK_VERSION : undefined,
         which: (bin) => (bin === "npm" ? "/usr/bin/npm" : null),
         spawnInstaller: async () => {
           spawned = true;
@@ -602,7 +603,8 @@ describe("reconcileUpgrade installs the OpenCode SDK only when a model needs it"
     try {
       let pidText = "";
       const result = await quietReconcile(fixture.home, {
-        readSdkVersion: async () => (pidText === "" ? undefined : "1.18.25"),
+        readSdkVersion: async () =>
+          pidText === "" ? undefined : SUPPORTED_OPENCODE_SDK_VERSION,
         which: (bin) => (bin === "npm" ? "/usr/bin/npm" : null),
         spawnInstaller: async () => {
           pidText = await Bun.file(lockPath).text();

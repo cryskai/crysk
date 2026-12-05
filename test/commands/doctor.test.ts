@@ -208,7 +208,7 @@ describe("runDoctorCommand — an OpenCode model needs a resolvable SDK", () => 
       const sdk = report.checks.find((c) => c.name === "opencode-sdk");
       expect(sdk?.severity).toBe("blocking");
       expect(sdk?.message).toContain("crysk upgrade --reconcile");
-      expect(sdk?.message).toContain("@opencode-ai/sdk@1.18.25");
+      expect(sdk?.message).toContain("@opencode-ai/sdk@1.19.6");
       const probe = report.checks.find((c) => c.name === "provider");
       expect(probe?.severity).toBe("degraded");
     } finally {
@@ -271,7 +271,7 @@ describe("runDoctorCommand — Claude CLI required only when a step uses it", ()
           claudeRequired = opts?.claudeRequired;
           return { overall: "healthy", exitCode: 0, checks: [] };
         },
-        readSdkVersion: async () => "1.18.25",
+        readSdkVersion: async () => "1.19.6",
       });
       return claudeRequired;
     } finally {
