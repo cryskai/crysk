@@ -71,8 +71,12 @@ export function threadOwners(input: {
     const row = rows[rowIndex];
     if (id !== undefined && row !== undefined) findingRow.set(id, row.id);
   }
-  // A retired row still owns its thread: the collapse loop is about to answer
-  // it as verified gone, so a new finding there must not take it over.
+  // A retired row still owns its thread. A verified-gone one is about to be
+  // answered as gone by the collapse loop, so no finding may take it over. A
+  // worsened one is replaced by a new row for the finding that returned it, so
+  // that finding gets a new thread for its new row, which is the row every
+  // reader will bind. Left out, a retired row's thread could also be bound by
+  // a nearby live row and handed to that row's finding.
   const owners = [
     ...rows,
     ...input.rereviewPriors.filter((prior) => retired.has(prior.id)),

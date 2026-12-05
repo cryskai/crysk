@@ -895,7 +895,7 @@ export function stateBlockBudget(referenceBodyLength: number): number {
   );
 }
 
-export type PairingInput = Omit<
+type PairingInput = Omit<
   MergeStateInput,
   "reviews" | "stateBudget" | "fresh"
 > & { fresh: readonly GateSurvivor[] };

@@ -4192,7 +4192,10 @@ describe("postInlineFindings — a new finding never takes another finding's thr
     ].join("\n");
   }
 
-  function provenance(live: LiveFinding[]): RereviewProvenance {
+  function provenance(
+    live: LiveFinding[],
+    resolvedIds: string[] = [],
+  ): RereviewProvenance {
     return {
       case: "C",
       last_reviewed_head: OLD_HEAD,
@@ -4212,7 +4215,7 @@ describe("postInlineFindings — a new finding never takes another finding's thr
       },
       live,
       resolved_verified: 0,
-      resolved_ids: [],
+      resolved_ids: resolvedIds,
       returned: 0,
       re_tiered: 0,
     } as RereviewProvenance;
@@ -4257,6 +4260,8 @@ describe("postInlineFindings — a new finding never takes another finding's thr
     findings: Finding[];
     // GitHub refuses the review submission: the 422 recovery re-matches.
     reviewRejected?: boolean;
+    // Priors this run verified gone: out of the live rows, in the priors.
+    verifiedGone?: StateFinding[];
   }) {
     const summaryBody = summaryWith(options.rows);
     const { spawnFn, calls } = makeFakeGh([
@@ -4288,12 +4293,17 @@ describe("postInlineFindings — a new finding never takes another finding's thr
       diffPatch: diffAddingLines("src/a.ts", 200),
       webUrl: undefined,
       spawnFn,
-      rereview: provenance(options.live),
-      rereviewPriors: options.live.map((row) => ({
-        id: row.id,
-        claim: row.claim,
-        locs: row.locs,
-      })),
+      rereview: provenance(
+        options.live,
+        (options.verifiedGone ?? []).map((row) => row.id),
+      ),
+      rereviewPriors: [...options.live, ...(options.verifiedGone ?? [])].map(
+        (row) => ({
+          id: row.id,
+          claim: row.claim,
+          locs: row.locs,
+        }),
+      ),
     });
     const posted =
       options.reviewRejected === true ? [] : reviewPostComments(calls);
@@ -4438,6 +4448,53 @@ describe("postInlineFindings — a new finding never takes another finding's thr
     expect(posted).toEqual([]);
     expect(state?.findings.map((f) => f.id)).toEqual(["R001"]);
     expect(status.findings.find((f) => f.id === "R001")?.comment_id).toBe(9);
+  });
+
+  test("a thread verified gone this run is not handed to a nearby live finding's re-find", async () => {
+    // R001 was verified gone; its thread sits at 65. R002 is carried, its row at
+    // 68 and its own thread drifted to 73. R002's defect, reworded, is found at
+    // 67: it takes R002's row, and the nearest thread is R001's. Bound without
+    // the retired rows, R002 would own R001's thread and the re-find would sit
+    // on a thread this run answers as verified gone.
+    const gone = stateFinding({
+      id: "R001",
+      sev: "CRITICAL",
+      tier: "blocking",
+      channel: "inline",
+      locs: ["src/a.ts:65"],
+      claim: CLAIM_A,
+    });
+    const carried: LiveFinding = {
+      ...stateFinding({
+        id: "R002",
+        sev: "CRITICAL",
+        tier: "blocking",
+        channel: "inline",
+        locs: ["src/a.ts:68"],
+        claim: CLAIM_B,
+      }),
+      status: "carried",
+    };
+    const { posted, state, status } = await post({
+      rows: [gone, carried],
+      live: [carried],
+      verifiedGone: [gone],
+      comments: [
+        threadComment({ id: 9, claim: CLAIM_A, markerLine: 65, liveLine: 65 }),
+        threadComment({ id: 10, claim: CLAIM_B, markerLine: 62, liveLine: 73 }),
+      ],
+      findings: [
+        finding({
+          id: "F001",
+          path: "src/a.ts",
+          line: 67,
+          claim: "the retry counter carries over from the previous request",
+        }),
+      ],
+    });
+    expect(posted.map((c) => c.line)).toEqual([67]);
+    expect(state?.findings.map((f) => f.id)).toEqual(["R002"]);
+    expect(status.findings.find((f) => f.id === "R002")?.comment_id).toBe(500);
   });
 
   // The known cost, pinned. State rows follow renames, not line shifts, so a
