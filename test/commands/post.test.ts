@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runPostCommand } from "#commands/post";
-import { claimFingerprint } from "#pr/preflight";
+import { claimFingerprint, findingMarker } from "#pr/preflight";
 import { parseStateBlock } from "#rereview/state";
 import type { Finding, FindingsDocument, Telemetry } from "#review/findings";
 import { CliUsageError } from "../../src/errors";
@@ -780,6 +780,76 @@ describe("runPostCommand — post --from carries the re-review (F008)", () => {
         calls.filter((c) => c.argv.join(" ").includes("reviewThreads")),
       ).toHaveLength(0);
     } finally {
+      await cleanup();
+    }
+  });
+
+  // #597: the preview decides as the post does. R001's thread drifted to
+  // line 18; a different defect at 19 is nine lines from R001's row, so it
+  // takes a new row and must take a new thread, not R001's.
+  test("dry-run lists a new finding next to another finding's thread as a new comment", async () => {
+    const { dir, cleanup } = await writeRereviewRunDir(
+      { rereview: rereviewBlock() },
+      {
+        findings: [
+          finding({
+            id: "F001",
+            path: "src/a.ts",
+            line: 19,
+            claim: "a different defect one line from R001's thread",
+          }),
+        ],
+      },
+    );
+    const chunks: string[] = [];
+    const origWrite = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      chunks.push(
+        typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
+      );
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      const [head, summary] = priorSummaryScript();
+      const { spawnFn } = makeFakeGh([
+        head as ScriptEntry,
+        summary as ScriptEntry,
+        {
+          match: ["pulls/42/comments", "--paginate"],
+          response: {
+            stdout: ndjson([
+              {
+                id: 9,
+                user: "pr-hero",
+                body: `${findingMarker({
+                  path: "src/a.ts",
+                  line: 10,
+                  headSha: OLD_HEAD,
+                  claim: "the prior nobody touched",
+                })}\nthe prior nobody touched`,
+                path: "src/a.ts",
+                line: 18,
+                original_line: 10,
+                in_reply_to_id: null,
+              },
+            ]),
+          },
+        },
+      ]);
+      const exitCode = await runPostCommand({
+        markerTrust: FIXTURE_MARKER_TRUST,
+        operatorRoot: OPERATOR_ROOT,
+        pr: 42,
+        from: dir,
+        dryRun: true,
+        spawnFn,
+      });
+      expect(exitCode).toBe(0);
+      const logged = chunks.join("");
+      expect(logged).toContain("plan: 1 review comment(s)");
+      expect(logged).toContain("0 already posted (skipped)");
+    } finally {
+      process.stderr.write = origWrite;
       await cleanup();
     }
   });

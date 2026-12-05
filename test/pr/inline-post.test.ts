@@ -4440,6 +4440,36 @@ describe("postInlineFindings — a new finding never takes another finding's thr
     expect(status.findings.find((f) => f.id === "R001")?.comment_id).toBe(9);
   });
 
+  // The known cost, pinned. State rows follow renames, not line shifts, so a
+  // finding whose code moved more than the window from its row does not pair
+  // with it: the merge appends a new row (it did before this fix too). Found
+  // again with new wording beside its drifted thread, it now gets a thread of
+  // its own for that new row, a visible duplicate, where it used to sit on the
+  // old thread with a row no reader could bind (comment_id null).
+  test("the same defect reworded beside its drifted thread, nine lines from its row, gets a thread for its new row", async () => {
+    const a = rowA(["src/a.ts:65"]);
+    const { posted, state, status } = await post({
+      rows: [a],
+      live: [a],
+      comments: [
+        threadComment({ id: 9, claim: CLAIM_A, markerLine: 65, liveLine: 73 }),
+      ],
+      findings: [
+        finding({
+          id: "F001",
+          path: "src/a.ts",
+          line: 73,
+          claim: "two locales read and write the same cache entry",
+        }),
+      ],
+    });
+    expect(posted.map((c) => c.line)).toEqual([73]);
+    expect(state?.findings.map((f) => f.id)).toEqual(["R001", "R002"]);
+    const byId = new Map(status.findings.map((f) => [f.id, f.comment_id]));
+    expect(byId.get("R001")).toBe(9);
+    expect(byId.get("R002")).toBe(500);
+  });
+
   for (const order of [
     "new finding first",
     "re-found finding first",
