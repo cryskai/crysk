@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-05
+
 ### Changed
 
 - **The supported OpenCode is now 1.19.6, with `@opencode-ai/sdk` 1.19.6.** The pin was OpenCode 1.18.30 with SDK 1.18.25. A local OpenCode other than 1.19.6 is now refused: install OpenCode 1.19.6 (`curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6`) and run `crysk upgrade` to move the SDK. CI installs both automatically. The HTTP contract Crysk consumes is unchanged: the 1.19.6 server's consumed-contract digest equals 1.18.30's.
@@ -1401,7 +1403,8 @@ above). `0.1.0` below was originally published as `v1.0.0`._
 - **Spend & Size Safety Gates**: Automated budget guards (`max-changed-lines`, `max-changed-files`, `budget-usd`) skipping oversized or cost-prohibitive PRs cleanly with explicit skip status annotations.
 - **CI Automated Scaffolding**: `pr-hero setup --ci` and `pr-hero ci init` commands generating byte-accurate `.github/workflows/pr-hero.yml` configurations, complemented by the `pr-hero-ci-setup` agent skill.
 
-[Unreleased]: https://github.com/cryskai/crysk/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/cryskai/crysk/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/cryskai/crysk/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/cryskai/crysk/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/cryskai/crysk/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/cryskai/crysk/compare/v0.10.0...v0.11.0
