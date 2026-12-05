@@ -242,7 +242,8 @@ Handle every finding with `needs_reply: true` in one pass, then push once.
    ```
 
    `R00N` is the finding's `id` in `findings[]`. The driver binds the reply to the finding, adds the
-   marker and badge, posts it and resolves the thread when there is one. The body file is prose only.
+   marker, the badge and a line naming the finding, posts it and resolves the thread when there is
+   one. The body file is prose only.
    Never post or resolve a triage reply with `gh`, and never answer on the summary comment.
 7. **Advance once every finding is answered.** Replies come first, because the gate reads them when the
    push arrives. If you changed code, commit only your fix files and make a single `git push`. Do not
