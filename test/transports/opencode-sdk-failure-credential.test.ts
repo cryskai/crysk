@@ -55,8 +55,8 @@ function transportFor(
 ): OpenCodeSdkTransport {
   const registry = createDefaultTransportRegistry({
     mode: "conformance",
-    sdkVersion: "1.18.25",
-    serverVersion: "1.18.30",
+    sdkVersion: "1.19.6",
+    serverVersion: "1.19.6",
     openCodeClient: failingClient,
     ...(credentialKind === undefined ? {} : { credentialKind }),
     ...(provider === undefined

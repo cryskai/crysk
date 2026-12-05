@@ -136,7 +136,7 @@ beforeEach(async () => {
     tmpDir,
     "opencode",
     Buffer.from(
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "1.18.30"\n  exit 0\nfi\nexit 0\n',
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "1.19.6"\n  exit 0\nfi\nexit 0\n',
     ),
   );
   await writeFile(path.join(tmpDir, "system.md"), "system");
@@ -450,8 +450,8 @@ describe("U4: several OpenCode providers in one review", () => {
     // Real registry, fake client: the usage stamp each route's transport gets.
     const registry = createDefaultTransportRegistry({
       mode: "conformance",
-      sdkVersion: "1.18.25",
-      serverVersion: "1.18.30",
+      sdkVersion: "1.19.6",
+      serverVersion: "1.19.6",
       openCodeClient: {
         createSession: async () => ({ id: "s" }),
         async *streamEvents() {},

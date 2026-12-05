@@ -214,6 +214,39 @@ describe("panel state transitions", () => {
     expect(leaf).toBe(`   └─ ${"r".repeat(63)}…`);
   });
 
+  // The OpenCode causes are the leaf's reason now (pipeline.ts prefers failureDetail). The
+  // panel caps the leaf at 64 characters, so the words that tell the causes apart must be
+  // inside that cap: a leaf that read "OpenCode server stopped responding to HTTP r…" would
+  // still say what failed, one that lost its first words would not.
+  const OPENCODE_REASONS = [
+    "OpenCode server stopped responding to HTTP requests",
+    "OpenCode server exited during the step",
+    "provider sent no content within the step's silence budget",
+    "provider kept retrying: Rate limit exceeded, retrying",
+  ];
+
+  for (const reason of OPENCODE_REASONS) {
+    test(`an OpenCode failure reason survives the panel leaf: ${reason.slice(0, 24)}`, () => {
+      const state = freshState();
+      started(state);
+      applyProgressEvent(
+        state,
+        {
+          kind: "hunter-finished",
+          hunter: "resilience",
+          ok: false,
+          durationMs: 150_000,
+          reason,
+        },
+        150_000,
+      );
+      const rendered = renderPanelLines(state, 150_000, 0, false);
+      expect(rendered[3]).toBe(`   └─ ${reason}`);
+      // Styles are a parameter, never sniffed: with them off there is no escape byte.
+      expect(rendered.join("\n")).not.toContain("\x1b");
+    });
+  }
+
   test("a failed hunter without a reason renders no leaf", () => {
     const state = freshState();
     started(state);

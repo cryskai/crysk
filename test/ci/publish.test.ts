@@ -3713,6 +3713,242 @@ describe("hunters-failed allowlist", () => {
   });
 });
 
+// S4 of odd/tasks/opencode-failure-diagnostics.md: when every failed hunter names the same
+// OpenCode cause, the outcome says what to do about THAT cause instead of the fixed
+// "Re-run the failed jobs". The cause travels in the record as a closed field, never
+// parsed from the detail's words, and anything else renders exactly as it did before.
+describe("hunters-failed with a shared OpenCode cause", () => {
+  const DOCS_LINK =
+    "https://crysk.dev/docs/reference/error-codes/#crysk-hunters-failed";
+  const RERUN_ONCE_THEN_REPORT =
+    "If it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with this run's URL. Do not attach the run's artifact to a public issue: it holds your diff and prompts.";
+
+  // Each cause's detail is the line the transport writes for it (opencodeFailureDetail),
+  // so the "what" sentence below is the one a real run shows.
+  const CASES = [
+    {
+      cause: "server_unresponsive",
+      detail: "OpenCode server stopped responding to HTTP requests",
+      why: "the OpenCode server that runs the hunters stopped responding, so no hunter got an answer from the provider",
+      fixes: [
+        "Re-run the failed jobs once:",
+        "$ gh run rerun 4242 --failed",
+        RERUN_ONCE_THEN_REPORT,
+      ],
+      annotationFix:
+        "re-run the failed jobs once with `gh run rerun 4242 --failed`; if it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with this run's URL, never its artifact",
+    },
+    {
+      cause: "server_exited",
+      detail: "OpenCode server exited during the step",
+      why: "the OpenCode server process exited while the hunters were running, so their sessions ended without an answer",
+      fixes: [
+        "Re-run the failed jobs once:",
+        "$ gh run rerun 4242 --failed",
+        RERUN_ONCE_THEN_REPORT,
+      ],
+      annotationFix:
+        "re-run the failed jobs once with `gh run rerun 4242 --failed`; if it repeats, update the Crysk action to its latest release and open an issue at github.com/cryskai/crysk with this run's URL, never its artifact",
+    },
+    {
+      cause: "provider_retrying",
+      detail: "provider kept retrying: Rate limit exceeded, retrying",
+      why: "the provider kept retrying until each hunter's time budget ran out, so no hunter got an answer",
+      fixes: [
+        "Check the provider's status and your plan's usage limits, then re-run later:",
+        "$ gh run rerun 4242 --failed",
+      ],
+      annotationFix:
+        "check the provider's status and your plan's usage limits, then re-run the failed jobs later with `gh run rerun 4242 --failed`",
+    },
+    {
+      cause: "provider_quiet",
+      detail: "provider sent no content within the step's silence budget",
+      why: "the provider answered but sent no content before each hunter's time budget ran out, so no hunter got an answer",
+      fixes: [
+        "Re-run the failed jobs:",
+        "$ gh run rerun 4242 --failed",
+        "If it repeats, route the hunters to another model with `models.hunter.general` in the `CRYSK_MODELS` variable.",
+      ],
+      annotationFix:
+        "re-run the failed jobs with `gh run rerun 4242 --failed`; if it repeats, route the hunters to another model with `models.hunter.general` in `CRYSK_MODELS`",
+    },
+  ] as const;
+
+  // The fix lines as the summary prints them: prose, a bash fence for each run of
+  // commands, a blank line after each.
+  function summaryOf(
+    detail: string,
+    why: string,
+    fixes: readonly string[],
+  ): string {
+    const lines = [
+      "## \u23F8 Review didn't run",
+      "",
+      `Not reviewed: Every hunter failed in the review: ${detail}`,
+      "",
+      `Why: ${why}`,
+      "",
+      "Fix:",
+      "",
+    ];
+    for (const fix of fixes) {
+      if (fix.startsWith("$ ")) {
+        lines.push("```bash", fix.slice(2), "```", "");
+      } else {
+        lines.push(fix, "");
+      }
+    }
+    lines.push(`<sub>CRYSK-HUNTERS-FAILED \u00B7 [Docs](${DOCS_LINK})</sub>`);
+    return lines.join("\n");
+  }
+
+  function planOf(failures: readonly Record<string, unknown>[]) {
+    const result = decidePublication({
+      record: record(),
+      cliStarted: true,
+      cliRecord: {
+        v: 1,
+        outcome: "hunters-failed",
+        head_sha: REVIEWED_HEAD,
+        hunter_failures: failures as never,
+      },
+    });
+    if (result.kind !== "remote") throw new Error("expected a remote plan");
+    return result;
+  }
+
+  // What every run before this field rendered, for a record with these hunters.
+  const TODAY_ANNOTATION = (detail: string) =>
+    `::error title=crysk CRYSK-HUNTERS-FAILED::Not reviewed: Every hunter failed in the review: ${detail}. Why: no hunter returned a result, so there is no finding to report. Fix: re-run the failed jobs with \`gh run rerun 4242 --failed\`. Docs: ${DOCS_LINK}`;
+  const TODAY_FIXES = [
+    "Re-run the failed jobs:",
+    "$ gh run rerun 4242 --failed",
+    "If it repeats, report it.",
+  ];
+  const TODAY_WHY =
+    "no hunter returned a result, so there is no finding to report";
+
+  for (const entry of CASES) {
+    test(`${entry.cause}: every hunter shares it, so the fix is that cause's`, () => {
+      const failure = {
+        cause: "protocol_truncation",
+        provider: "openai",
+        model: "luna",
+        detail: entry.detail,
+        opencode_cause: entry.cause,
+      };
+      const plan = planOf([failure, { ...failure }, { ...failure }]);
+      expect(plan.rendered.code).toBe("CRYSK-HUNTERS-FAILED");
+      expect(plan.rendered.what).toBe(
+        `Every hunter failed in the review: ${entry.detail}`,
+      );
+      expect(plan.rendered.annotation).toBe(
+        `::error title=crysk CRYSK-HUNTERS-FAILED::Not reviewed: Every hunter failed in the review: ${entry.detail}. Why: ${entry.why}. Fix: ${entry.annotationFix}. Docs: ${DOCS_LINK}`,
+      );
+      expect(plan.rendered.summary.join("\n")).toBe(
+        summaryOf(entry.detail, entry.why, entry.fixes),
+      );
+      // The status keeps the detail first, as it does for every hunters-failed run.
+      expect(plan.status?.description).toBe(
+        `CRYSK-HUNTERS-FAILED: Every hunter failed in the review: ${entry.detail}`,
+      );
+      // No placeholder reaches the PR.
+      for (const text of [
+        plan.rendered.annotation,
+        plan.rendered.summary.join("\n"),
+        plan.commentBody,
+      ]) {
+        expect(text).not.toMatch(/[{}]|<(?!\/?sub>)[a-z][a-z-]*>/);
+      }
+    });
+  }
+
+  test("a cause that is shared with no transport cause and no detail still gets its fix", () => {
+    const plan = planOf([
+      { opencode_cause: "server_unresponsive" },
+      { opencode_cause: "server_unresponsive" },
+    ]);
+    expect(plan.rendered.annotation).toContain(`Why: ${CASES[0].why}. Fix: `);
+    // With no shared detail the sentence keeps the publisher's own words.
+    expect(plan.rendered.what).toBe(
+      "Every hunter failed in the review: each hunter's session ended without a result",
+    );
+  });
+
+  test("hunters that name different OpenCode causes render exactly as before", () => {
+    const detail = "OpenCode server stopped responding to HTTP requests";
+    const plan = planOf([
+      { detail, opencode_cause: "server_unresponsive" },
+      { detail, opencode_cause: "server_exited" },
+    ]);
+    expect(plan.rendered.annotation).toBe(TODAY_ANNOTATION(detail));
+    expect(plan.rendered.summary.join("\n")).toBe(
+      summaryOf(detail, TODAY_WHY, TODAY_FIXES),
+    );
+  });
+
+  test("one hunter with no OpenCode cause keeps today's text, even beside a shared one", () => {
+    const detail = "OpenCode server stopped responding to HTTP requests";
+    const plan = planOf([
+      { detail, opencode_cause: "server_unresponsive" },
+      { detail },
+      { detail, opencode_cause: "server_unresponsive" },
+    ]);
+    expect(plan.rendered.annotation).toBe(TODAY_ANNOTATION(detail));
+  });
+
+  test("an old record, with no OpenCode cause on any hunter, renders exactly as before", () => {
+    const detail = "OpenCode server stopped responding to HTTP requests";
+    const plan = planOf([{ detail }, { detail }]);
+    expect(plan.rendered.annotation).toBe(TODAY_ANNOTATION(detail));
+    expect(plan.rendered.summary.join("\n")).toBe(
+      summaryOf(detail, TODAY_WHY, TODAY_FIXES),
+    );
+  });
+
+  // The reader drops a value outside the vocabulary (parseCliRecord); the publisher also
+  // never trusts the table it is handed, so a value that slipped past still renders today's
+  // text and never a variant that does not exist.
+  test("a value outside the vocabulary renders exactly as before", () => {
+    const detail = "OpenCode server stopped responding to HTTP requests";
+    for (const bad of [
+      "server_melted",
+      "",
+      "constructor",
+      "default",
+      "action",
+    ]) {
+      const plan = planOf([
+        { detail, opencode_cause: bad },
+        { detail, opencode_cause: bad },
+      ]);
+      expect(plan.rendered.annotation, bad).toBe(TODAY_ANNOTATION(detail));
+    }
+  });
+
+  test("a shared transport cause with its own code keeps that code", () => {
+    const entry = {
+      cause: "model_unavailable",
+      provider: "opencode",
+      opencode_cause: "provider_quiet",
+    };
+    expect(planOf([entry, { ...entry }]).rendered.code).toBe(
+      "CRYSK-MODEL-UNAVAILABLE",
+    );
+  });
+
+  test("a request too large for the model keeps its own fix", () => {
+    const entry = {
+      cause: "context_window_exceeded",
+      opencode_cause: "provider_quiet",
+    };
+    const plan = planOf([entry, { ...entry }]);
+    expect(plan.rendered.annotation).toContain("max-changed-lines");
+    expect(plan.rendered.annotation).not.toContain("models.hunter.general");
+  });
+});
+
 // The head's status read, as the --jq filter prints it: [context, state, created_at, description].
 // A failed read and a read with a corrupt row are both failed reads, and neither is an empty answer.
 describe("runPublish — the override read before a repost is strict and logged", () => {

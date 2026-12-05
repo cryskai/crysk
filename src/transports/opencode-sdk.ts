@@ -2,6 +2,7 @@ import type { BucketScope } from "../execution/bucket-id";
 import { deriveBucketId } from "../execution/bucket-id";
 import type {
   AsyncEventSink,
+  OpenCodeFailureCause,
   OpenCodeFailureCredential,
   ProviderCapabilityReport,
   ProviderEvent,
@@ -26,6 +27,7 @@ import {
   UsageModeMismatchError,
 } from "../execution/usage-normalized";
 import { CredentialProjectionError } from "../security/credential-broker";
+import { redactEvidenceText } from "../security/evidence-redaction";
 import { redactDiagnostic } from "../security/redact";
 
 // WHY there is no @opencode-ai dependency here: production enablement over the
@@ -290,8 +292,31 @@ export type OpenCodeClientEvent =
     }
   | { readonly kind: "terminal"; readonly proof: ProviderTerminalProof };
 
+// The session's own status as one `/session/status` read reported it. It rides a
+// `pending` poll so the transport can say, when the attempt later goes quiet, whether
+// the provider was retrying (and what it said) or simply busy. EVIDENCE for
+// OpenCodeFailureCause only: nothing here is a classification witness.
+export interface OpenCodeSessionStatusObservation {
+  readonly type: "busy" | "retry" | "idle";
+  // The provider's own words on a `retry` status; absent for the others.
+  readonly message?: string;
+}
+
+// What the client can say about the OpenCode server process at one instant, taken
+// before the attempt's teardown can close it (see OpenCodeClientLike.observeServer).
+export interface OpenCodeServerObservation {
+  // The process exited without anyone asking it to (OpenCodeServerHandle
+  // .exitedUnexpectedly), never "it is closed now".
+  readonly exited: boolean;
+  // The tail of the server's own log, raw: the transport redacts it where it lands.
+  readonly logTail: string;
+}
+
 export type OpenCodePollResult =
-  | { readonly kind: "pending" }
+  | {
+      readonly kind: "pending";
+      readonly sessionStatus?: OpenCodeSessionStatusObservation;
+    }
   | {
       readonly kind: "terminal";
       readonly proof: ProviderTerminalProof;
@@ -336,6 +361,15 @@ export interface OpenCodeClientLike {
     sessionId: string,
     attempt: number,
   ): import("../execution/contracts").DiagnosticEvidence | undefined;
+  // The shared server's state for THIS attempt, optional like takeEvidence: a bare
+  // fake has no server to ask. The transport calls it at the moment an attempt fails,
+  // BEFORE its abort, because tearing down the last session closes the server and
+  // takes its log and its exit state with it. A client that already lost the server
+  // while creating the session (qualification failed) hands back what it saw then.
+  observeServer?(
+    sessionId: string,
+    attempt: number,
+  ): OpenCodeServerObservation | undefined;
   createSession(
     input: OpenCodeCreateSessionInput,
   ): Promise<OpenCodeClientSession>;
@@ -584,6 +618,160 @@ export function formatPermissionRejectFailureDetail(
   errorMessage: string,
 ): string {
   return `${MARKER_PERMISSION_REJECT_FAILED} (${permission} ${JSON.stringify(patterns)}): ${errorMessage}`;
+}
+
+// ---- why an attempt produced nothing (OpenCodeFailureCause) -----------------
+//
+// The silence tripwire used to be the whole story: "the provider stream delivered no
+// content event", for a wedged server, a server that died, a provider stuck in retry
+// backoff and a provider that was merely quiet alike (the 1.18.30 incident filed all
+// four under one sentence). The cause now rides TransportOutcome.failureDetail, ONE line.
+//
+// WHY the detail and not the witness. `notes`/stderrTail is what classifyFailure and the
+// harness's isTransientSessionFailure read, and the words these details need ("timed out",
+// "rate limit", a retry message that says 429 or 502) are exactly the ones those
+// classifiers act on. The outcome kinds, the protocol_truncation classification and the
+// retry budget must stay what they were, so none of this text may reach `notes`, and no
+// `failureCause` is set (harness.ts skips draft parsing and changes the retry policy when
+// one is). failureDetail is read by nothing but the surfaces that print it.
+//
+// WHY stable. The CI record shows ONE detail when every failed hunter shares it
+// (sharedValue), so a detail with a count, an attempt number or a measured duration would
+// differ per hunter and never be shared. The only variable text is the provider's own
+// retry message, which is the point of quoting it.
+const FAILURE_DETAIL_MAX_CHARS = 160;
+const SERVER_UNRESPONSIVE_DETAIL =
+  "OpenCode server stopped responding to HTTP requests";
+const SERVER_EXITED_DETAIL = "OpenCode server exited during the step";
+const PROVIDER_QUIET_DETAIL =
+  "provider sent no content within the step's silence budget";
+const PROVIDER_RETRYING_DETAIL = "provider kept retrying";
+
+// How many CONSECUTIVE poll rounds must have run out their round timer for the cut to
+// call the server unresponsive. One slow answer is a busy machine; the useful-progress
+// deadline (150 s) only fires after a long quiet stretch, so a streak this short at that
+// moment means the server stopped answering and did not come back. A round that got ANY
+// answer, or failed outright, resets the streak: only a hang proves a wedge.
+const UNRESPONSIVE_ROUND_TIMEOUTS = 3;
+
+// The text OpenCode's qualification probe fails with when /global/health or /doc never
+// answers (QUALIFY_DEADLINE_MESSAGE in opencode-admission.ts). A literal here because the
+// transport cannot import the probe's private error, and pinned by a test that drives the
+// real probe against a hanging fetcher: the day that wording changes, the test fails
+// instead of the qualification failure silently losing its cause.
+const QUALIFICATION_DEADLINE_TEXT = "OpenCode health/doc deadline";
+
+// The provider's message as one clean line: redacted FIRST (a secret must be whole for the
+// patterns to see it), then every run of whitespace, control characters (C0 and C1) and bidi overrides collapsed, then
+// cut so the whole detail still fits the 160 characters the record accepts.
+// C0 and C1 controls (U+0080-U+009F holds the 8-bit CSI), bidi marks and overrides, and
+// whitespace: anything that would render as an escape, reorder the text, or break the line.
+const UNSAFE_DETAIL_CHARACTERS =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the point is to drop control characters
+  /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\s]+/g;
+
+function oneLineProviderText(text: string, room: number): string {
+  const line = redactEvidenceText(redactDiagnostic(text))
+    .replace(UNSAFE_DETAIL_CHARACTERS, " ")
+    .trim();
+  if (line.length <= room) return line;
+  let cut = line.slice(0, Math.max(0, room - 1));
+  // Never end on half a surrogate pair.
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return `${cut.trimEnd()}…`;
+}
+
+// The one line for a cause. `retryMessage` is the provider's own words and is used only by
+// provider_retrying; the others are constants.
+export function opencodeFailureDetail(
+  cause: OpenCodeFailureCause,
+  retryMessage?: string,
+): string {
+  switch (cause) {
+    case "server_unresponsive":
+      return SERVER_UNRESPONSIVE_DETAIL;
+    case "server_exited":
+      return SERVER_EXITED_DETAIL;
+    case "provider_quiet":
+      return PROVIDER_QUIET_DETAIL;
+    case "provider_retrying": {
+      const prefix = `${PROVIDER_RETRYING_DETAIL}: `;
+      const message = oneLineProviderText(
+        retryMessage ?? "",
+        FAILURE_DETAIL_MAX_CHARS - prefix.length,
+      );
+      return message.length === 0
+        ? PROVIDER_RETRYING_DETAIL
+        : `${prefix}${message}`;
+    }
+  }
+}
+
+// The cause of an attempt that ended without a usable answer, from what the transport
+// OBSERVED, in precedence order:
+//
+//   1. the server process exited (a hard fact; polls that then throw are not evidence of a
+//      hang) - for the three ways an attempt ends with nothing, not only the silence cut;
+//   2. at the silence cut only: the last poll rounds all ran out their timer, so the
+//      server was unreachable, whatever the provider last said;
+//   3. the session's last status read was a provider retry;
+//   4. otherwise the provider was reachable, not retrying, and quiet.
+//
+// A failure of any other shape (a refusal, an overflow, a conflicting terminal) is
+// already explained by its own witness and returns undefined. Timing is untouched: this
+// reads state the attempt already holds and never settles anything earlier.
+function diagnoseNoOutput(input: {
+  readonly reason: SettleReason;
+  readonly observation: OpenCodeServerObservation | undefined;
+  readonly unresponsiveStreak: number;
+  readonly lastStatus: OpenCodeSessionStatusObservation | undefined;
+}): OpenCodeFailureCause | undefined {
+  const { reason } = input;
+  if (
+    reason.kind !== "silence" &&
+    reason.kind !== "stream_error" &&
+    reason.kind !== "session_failed"
+  ) {
+    return undefined;
+  }
+  if (input.observation?.exited === true) return "server_exited";
+  if (reason.kind !== "silence") return undefined;
+  if (input.unresponsiveStreak >= UNRESPONSIVE_ROUND_TIMEOUTS) {
+    return "server_unresponsive";
+  }
+  if (input.lastStatus?.type === "retry") return "provider_retrying";
+  return "provider_quiet";
+}
+
+// The failure detail for a session that could not even be created. Only two facts are
+// named, so every other creation failure keeps today's outcome byte for byte: the server
+// process died, or qualification gave up on /global/health or /doc.
+function creationFailureCause(
+  error: unknown,
+  observation: OpenCodeServerObservation | undefined,
+): OpenCodeFailureCause | undefined {
+  if (observation?.exited === true) return "server_exited";
+  if (
+    error instanceof Error &&
+    error.message.includes(QUALIFICATION_DEADLINE_TEXT)
+  ) {
+    return "server_unresponsive";
+  }
+  return undefined;
+}
+
+// The server's own log as a diagnostics section. Redacted here as well as by the harness
+// when it writes the attempt log (the same two passes), so the string is safe wherever it
+// travels. Empty in, empty out: a bare client leaves the diagnostics exactly as they were.
+const SERVER_LOG_HEADER = "--- opencode server log (tail) ---";
+
+function serverLogSection(
+  observation: OpenCodeServerObservation | undefined,
+): string[] {
+  const log = observation?.logTail ?? "";
+  if (log.trim().length === 0) return [];
+  return [SERVER_LOG_HEADER, redactEvidenceText(redactDiagnostic(log))];
 }
 
 type SettleReason =
@@ -850,6 +1038,18 @@ export class OpenCodeSdkTransport implements ProviderTransport {
       return diagnosticEvidence ? { ...outcome, diagnosticEvidence } : outcome;
     } catch {
       return outcome;
+    }
+  }
+
+  // The client's view of the shared server for this attempt, or nothing: a client without
+  // the hook has no server to ask, and a hook that throws must never fail a paid attempt.
+  private observeServer(
+    request: TransportRequest,
+  ): OpenCodeServerObservation | undefined {
+    try {
+      return this.client.observeServer?.(request.sessionId, request.attempt);
+    } catch {
+      return undefined;
     }
   }
 
@@ -1154,6 +1354,11 @@ export class OpenCodeSdkTransport implements ProviderTransport {
             "[pr-hero] opencode sdk: cancelled during session creation",
         };
       }
+      // Read NOW, not after the return: the client already closed an idle server while it
+      // unwound, and it hands back what it saw at the failure (see observeServer).
+      const creationObservation = this.observeServer(request);
+      const creationCause = creationFailureCause(error, creationObservation);
+      const creationLog = serverLogSection(creationObservation);
       // Redaction of any provider text happens harness-side before persistence;
       // here the message is only classification witness (§6.3).
       return {
@@ -1167,6 +1372,23 @@ export class OpenCodeSdkTransport implements ProviderTransport {
             })
           : noSessionUsage(Date.now() - startedWall, this.usageBillingMode),
         stderrTail: `[pr-hero] opencode sdk: session creation failed: ${errorMessage(error)}`,
+        // WHY the detail: in the 1.18.30 incident the FINAL attempt's error was the
+        // qualification deadline, and failureDetail is copied from the final attempt only.
+        // It is not in stderrTail, which classifyFailure reads (see diagnoseNoOutput).
+        ...(creationCause === undefined
+          ? {}
+          : {
+              failureDetail: opencodeFailureDetail(creationCause),
+              opencodeCause: creationCause,
+            }),
+        ...(creationLog.length === 0
+          ? {}
+          : {
+              diagnosticsTail: boundTailBytes(
+                creationLog.join("\n"),
+                MAX_STDERR_TAIL_BYTES,
+              ),
+            }),
         // WHY the typed error, not the message: the server launch projects the route's
         // credential, and a provider with no record in the auth store is a typed broker
         // refusal. Its witness text would classify as runtime_unavailable, the generic
@@ -1245,6 +1467,13 @@ export class OpenCodeSdkTransport implements ProviderTransport {
     let sinkClosed = false;
     let closedDataPlaneEvents = 0;
     let pollTimeouts = 0;
+    // The silence cut's evidence about the server and the provider (see
+    // diagnoseNoOutput). The streak counts consecutive rounds whose TIMER won; the status is
+    // the session's last successful read, replaced by every later one, so a retry seen
+    // earlier is forgotten once the provider shows anything else.
+    let unresponsiveStreak = 0;
+    let deadServerRounds = 0;
+    let lastSessionStatus: OpenCodeSessionStatusObservation | undefined;
     let abortSequenceStarted = false;
 
     // Single-delivery guarantee for abort(): gated by abortSequenceStarted,
@@ -1567,9 +1796,14 @@ export class OpenCodeSdkTransport implements ProviderTransport {
     };
 
     // ---- poll watcher ------------------------------------------------------
-    let inFlightPoll: Promise<OpenCodePollResult | "round_timeout"> | undefined;
+    // "round_timeout": the round timer won (or the attempt settled). "round_error": the
+    // poll threw while the server was alive. "server_gone": it threw because the process
+    // is gone, which is not a timeout and must not read as one.
+    let inFlightPoll:
+      | Promise<OpenCodePollResult | "round_error" | "server_gone">
+      | undefined;
     const pollScriptRound = async (): Promise<
-      OpenCodePollResult | "round_timeout"
+      OpenCodePollResult | "round_timeout" | "round_error" | "server_gone"
     > => {
       let cancelRound: (() => void) | undefined;
       const roundController = new AbortController();
@@ -1589,7 +1823,11 @@ export class OpenCodeSdkTransport implements ProviderTransport {
         if (inFlightPoll === undefined) {
           inFlightPoll = this.client
             .pollStatus(session, roundController.signal)
-            .catch(() => "round_timeout" as const)
+            .catch(() =>
+              this.observeServer(request)?.exited === true
+                ? ("server_gone" as const)
+                : ("round_error" as const),
+            )
             .finally(() => {
               inFlightPoll = undefined;
             });
@@ -1635,6 +1873,16 @@ export class OpenCodeSdkTransport implements ProviderTransport {
         if (result === "round_timeout") {
           // §197: a poll timeout cannot win the slot; it is only counted.
           pollTimeouts += 1;
+          unresponsiveStreak += 1;
+        } else if (result === "round_error") {
+          // Counted exactly as before (a failed observation), but it ANSWERED badly
+          // rather than hanging, so it breaks the unresponsive streak.
+          pollTimeouts += 1;
+          unresponsiveStreak = 0;
+        } else if (result === "server_gone") {
+          // The process is gone: not a timeout, and not a hang either.
+          deadServerRounds += 1;
+          unresponsiveStreak = 0;
         } else if (result.kind === "failed") {
           // §197's second observer, seeing the SAME fact the stream carries
           // when it is still alive to carry it. Settled, not counted: the
@@ -1643,6 +1891,7 @@ export class OpenCodeSdkTransport implements ProviderTransport {
           settle({ kind: "session_failed", detail: result.detail });
           return;
         } else if (result.kind === "terminal") {
+          unresponsiveStreak = 0;
           onProviderTerminalCandidate(
             result.proof,
             "poll",
@@ -1652,6 +1901,13 @@ export class OpenCodeSdkTransport implements ProviderTransport {
             result.completedToolCallIds,
           );
           if (settled) return;
+        } else {
+          // `pending`: the server answered. An answer ends any unresponsive streak and,
+          // when it carried the session's status, replaces what was remembered of it.
+          unresponsiveStreak = 0;
+          if (result.sessionStatus !== undefined) {
+            lastSessionStatus = result.sessionStatus;
+          }
         }
         if (settled) return;
         // Provider-silence tripwire accounting, closed here: one completed
@@ -1697,6 +1953,10 @@ export class OpenCodeSdkTransport implements ProviderTransport {
     let outcome: TransportOutcome;
     try {
       const reason = await done;
+      // BEFORE the abort below, and the order is load-bearing: the client's abort releases
+      // the shared server once this was its last session, closing the process and with it
+      // the log tail and the "exited on its own" fact this attempt needs to name its cause.
+      const serverObservation = this.observeServer(request);
       operation.abort();
       context.signal.removeEventListener("abort", cancelOperation);
       for (const cancel of [...cancellers]) cancel();
@@ -1818,6 +2078,11 @@ export class OpenCodeSdkTransport implements ProviderTransport {
           `[pr-hero] opencode sdk: ${pollTimeouts} poll round(s) timed out; timeouts cannot win the terminal slot`,
         );
       }
+      if (deadServerRounds > 0) {
+        diagnostics.push(
+          `[pr-hero] opencode sdk: ${deadServerRounds} poll round(s) failed after the server process exited`,
+        );
+      }
       if (pollConfirmations > 0) {
         diagnostics.push(
           `[pr-hero] opencode sdk: poll confirmed the winning terminal ${pollConfirmations} time(s) without creating a second terminal`,
@@ -1917,6 +2182,21 @@ export class OpenCodeSdkTransport implements ProviderTransport {
           break;
       }
 
+      // Why the attempt ended with nothing, and the server's own words about it. Both
+      // ride the outcome's non-witness fields only (failureDetail, diagnosticsTail).
+      const noOutputCause =
+        completion === "failed"
+          ? diagnoseNoOutput({
+              reason,
+              observation: serverObservation,
+              unresponsiveStreak,
+              lastStatus: lastSessionStatus,
+            })
+          : undefined;
+      if (completion === "failed") {
+        diagnostics.push(...serverLogSection(serverObservation));
+      }
+
       const effectiveFinalText =
         terminalFinalText !== undefined
           ? terminalFinalText
@@ -1993,6 +2273,17 @@ export class OpenCodeSdkTransport implements ProviderTransport {
               // the platform prices the run by.
               billingMode: this.usageBillingMode,
             },
+        ...(noOutputCause === undefined
+          ? {}
+          : {
+              failureDetail: opencodeFailureDetail(
+                noOutputCause,
+                lastSessionStatus?.message,
+              ),
+              // The same value the detail was built from, as a typed fact for the CI
+              // advice. Beside the detail on purpose: one cause, two spellings.
+              opencodeCause: noOutputCause,
+            }),
         // D1-07 bridge recovers watchdog_timeout from harness-set timedOut on
         // the outcome, not from transport notes.
         stderrTail: boundTailBytes(notes.join("\n"), MAX_STDERR_TAIL_BYTES),

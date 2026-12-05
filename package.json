@@ -1,6 +1,6 @@
 {
   "name": "crysk",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "Open-source AI pull request reviewer: specialist agents read the diff, an adversarial refuter challenges every severe finding, and deterministic code decides what blocks the merge. Runs in GitHub Actions or from your terminal.",
   "private": false,
   "license": "Apache-2.0",
@@ -73,7 +73,7 @@
     "check": "biome check src test benchmarks"
   },
   "dependencies": {
-    "@opencode-ai/sdk": "1.18.25",
+    "@opencode-ai/sdk": "1.19.6",
     "libsodium-wrappers": "0.8.4"
   },
   "devDependencies": {

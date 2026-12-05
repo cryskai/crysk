@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Releases are no longer copied to `juanmaagd/pr-hero`.** The mirror stays at v0.13.0. A workflow that still says `uses: juanmaagd/pr-hero@v0`, a binary from before the move to `cryskai/crysk` that never upgraded, and the old install URL keep working but stay on v0.13.0. To keep getting updates, change the workflow to `uses: cryskai/crysk@v0`; a binary that upgrades to v0.13.0 reads later upgrades from `cryskai/crysk` on its own.
 
+## [0.13.1] - 2026-12-05
+
+### Changed
+
+- **The supported OpenCode is now 1.19.6, with `@opencode-ai/sdk` 1.19.6.** The pin was OpenCode 1.18.30 with SDK 1.18.25. A local OpenCode other than 1.19.6 is now refused: install OpenCode 1.19.6 (`curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6`) and run `crysk upgrade` to move the SDK. CI installs both automatically. The HTTP contract Crysk consumes is unchanged: the 1.19.6 server's consumed-contract digest equals 1.18.30's.
+- **The CI outcome names a fix for the OpenCode cause every hunter shares.** When every hunter fails for the same OpenCode cause (the server stopped responding, the server exited, the provider kept retrying, or the provider sent no content), `CRYSK-HUNTERS-FAILED` now gives the fix for that cause instead of the fixed "Re-run the failed jobs". The cause is a new optional `opencode_cause` field in each `hunter_failures` entry of the CLI record; a record without it, a mix of causes, or a Claude route renders exactly as before, and a value the reader does not know is dropped, not refused.
+
+### Fixed
+
+- **A review on an OpenCode route no longer hangs when the server starts its first session** (#617, #618). With an empty OpenCode config directory, or a reviewed repository that has its own `.opencode/`, OpenCode installs `@opencode-ai/plugin` in-process on the first session. On 1.18.30 that install never finished: the server stopped answering HTTP and every hunter went silent until the budget ran out. The server now starts with a pre-installed config, so that install never runs, and it ignores the reviewed repository's own OpenCode configuration (`OPENCODE_DISABLE_PROJECT_CONFIG=1`): its `.opencode/` directory, `opencode.json` and the `AGENTS.md`/`CLAUDE.md` instructions OpenCode would otherwise load. A reviewed repository no longer configures the process that holds the review's credential, as on the Claude route.
+- **A failed OpenCode step now says why.** When a hunter's OpenCode attempt ends with nothing, its reason names the cause instead of the same "provider stream delivered no content" line for all of them: the server stopped responding (`/session/status` or the health check never answered, including a session that fails qualification), the server process exited, the provider kept retrying (with its own message), or the provider stayed quiet. The reason shows in the terminal progress and in the failure detail the CI record carries for each hunter. The server now runs with `--print-logs --log-level INFO`, and the failed attempt's log keeps the tail of the server's own log under `--- opencode server log (tail) ---`. Retries, outcome kinds and failure classification are unchanged.
+
 ## [0.13.0] - 2026-12-01
 
 ### Changed
@@ -1395,7 +1407,8 @@ above). `0.1.0` below was originally published as `v1.0.0`._
 - **Spend & Size Safety Gates**: Automated budget guards (`max-changed-lines`, `max-changed-files`, `budget-usd`) skipping oversized or cost-prohibitive PRs cleanly with explicit skip status annotations.
 - **CI Automated Scaffolding**: `pr-hero setup --ci` and `pr-hero ci init` commands generating byte-accurate `.github/workflows/pr-hero.yml` configurations, complemented by the `pr-hero-ci-setup` agent skill.
 
-[Unreleased]: https://github.com/cryskai/crysk/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/cryskai/crysk/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/cryskai/crysk/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/cryskai/crysk/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/cryskai/crysk/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/cryskai/crysk/compare/v0.10.0...v0.11.0
