@@ -123,7 +123,7 @@ async function writeClaudeFixture(
 
 async function writeOpenCodeFixture(
   dir: string,
-  version = "1.18.30",
+  version: string = SUPPORTED_OPENCODE_SERVER_VERSION,
 ): Promise<{ canonicalPath: string; sha256: string }> {
   const opencodePath = path.join(dir, "opencode");
   const script = `#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "${version}"\n  exit 0\nfi\nexit 0\n`;

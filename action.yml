@@ -366,7 +366,7 @@ runs:
         CRYSK_SECRETS_INPUT: ${{ inputs.crysk-secrets }}
       run: printf '%s' "$CRYSK_SECRETS_INPUT" | CRYSK_SECRETS_INPUT= bun --no-env-file --config=/dev/null "${{ github.action_path }}/src/ci/setup.ts" --crysk-secrets-stdin
 
-    # Pin 1.18.30 as its own step so GITHUB_PATH updates later steps only
+    # Pin 1.19.6 as its own step so GITHUB_PATH updates later steps only
     # (install ≠ Run Crysk). Never unpinned. Digest verify of the official
     # installer is named, not built.
     #
@@ -387,7 +387,7 @@ runs:
         CRYSK_CLAUDE_OAUTH_TOKEN: ''
         CRYSK_CLAUDE_API_KEY: ''
       run: |
-        curl -fsSL https://opencode.ai/install | bash -s -- --version 1.18.30
+        curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6
         echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
 
     - name: Run Crysk

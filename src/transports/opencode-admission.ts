@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import {
+  SUPPORTED_OPENCODE_SDK_VERSION,
+  SUPPORTED_OPENCODE_SERVER_VERSION,
+} from "./opencode-pins";
 
 export interface OpenCodeObservedIdentity {
   readonly sdkVersion: string;
@@ -28,13 +32,13 @@ export class OpenCodeSdkUnavailableError extends Error {
 }
 
 // ONE sentence for every "the SDK is not resolvable" throw: the loader and
-// the admission absence check. A version literal, not an interpolated
+// the admission absence check. The pinned version, not an interpolated
 // missing value — the operator-facing text must name the pin and must not
-// print the word "undefined". The transport test locks this sentence to
-// SUPPORTED_OPENCODE_SDK_VERSION so the two pins cannot drift.
+// print the word "undefined". It is built from SUPPORTED_OPENCODE_SDK_VERSION,
+// and the transport test locks the sentence to it.
 export function openCodeSdkUnavailableMessage(): string {
   return (
-    "@opencode-ai/sdk@1.18.25 is not installed under ~/.crysk/node_modules " +
+    `@opencode-ai/sdk@${SUPPORTED_OPENCODE_SDK_VERSION} is not installed under ~/.crysk/node_modules ` +
     "(~/.prhero/node_modules on an install not yet migrated). " +
     "Run crysk upgrade --reconcile to install it."
   );
@@ -45,15 +49,15 @@ export function openCodeSdkUnavailableMessage(): string {
 // point in loadOpenCodeSdk is already known to be false (the version check
 // just passed, so the package IS installed). Collapsing an import failure
 // into "not installed" is what shipped a compiled binary reporting
-// "@opencode-ai/sdk@1.18.25 is not installed" while it plainly was — the real
+// "@opencode-ai/sdk@<pin> is not installed" while it plainly was — the real
 // cause, a `ResolveMessage: Cannot find package 'which'` from cross-spawn
 // (nested inside the SDK's full /v2 index), was thrown away. This one
 // interpolates the failed specifier and the caught error's own name+message
 // on purpose: they are the only place the real cause still lives once this
 // throws. It names no install location: the specifier already carries the
 // real one, and ~/.crysk/node_modules (or a legacy ~/.prhero) is only where a COMPILED binary looks.
-// The version is a literal for the same reason as the sentence above, and
-// its transport test locks it to SUPPORTED_OPENCODE_SDK_VERSION the same way.
+// The version is the pin for the same reason as the sentence above, and its
+// transport test locks it to SUPPORTED_OPENCODE_SDK_VERSION the same way.
 export function openCodeSdkLoadFailedMessage(
   specifier: string,
   error: unknown,
@@ -61,7 +65,7 @@ export function openCodeSdkLoadFailedMessage(
   const detail =
     error instanceof Error ? `${error.name}: ${error.message}` : String(error);
   return (
-    `@opencode-ai/sdk@1.18.25 is installed but failed to load "${specifier}": ` +
+    `@opencode-ai/sdk@${SUPPORTED_OPENCODE_SDK_VERSION} is installed but failed to load "${specifier}": ` +
     `${detail}. This is a load failure, not a missing install — that error ` +
     "is the real cause."
   );
@@ -79,8 +83,10 @@ export type OpenCodeIdentityObserver = (
 // Independently derived from anomalyco/opencode tag v1.18.30, commit
 // 3104c1428ec91f809e5ab86631300de41eb6952e, packages/sdk/openapi.json.
 // Source SHA256 00502bd13e9c86f3ca9e765e99a57e06fa9f434ca16f2a714766d1444f8d37f3.
-// Same consumed projection independently matches SDK 1.18.25. This is a
-// qualification policy, never a digest manufactured from the running server.
+// Same consumed projection independently matches SDK 1.18.25. On 2026-12-04
+// OpenCode 1.19.6 was checked against a live `opencode serve` /doc and gave
+// the same digest, which is why the pin moved without a new constant. This is
+// a qualification policy, never a digest manufactured from the running server.
 export const OPENCODE_CONSUMED_CONTRACT_SHA256 =
   "0126721f557bfb0fcbeed3567392416394921d0c5d38798392608ffd8f63e95d";
 const operations: Record<string, readonly string[]> = {
@@ -318,7 +324,10 @@ export async function observeOpenCodeExecutable(
     // compiled-binary install and made doctor report it as blocking.
     if (typeof sdkVersion !== "string" || sdkVersion.trim() === "")
       throw new OpenCodeSdkUnavailableError(openCodeSdkUnavailableMessage());
-    if (sdkVersion !== "1.18.25" || serverVersion !== "1.18.30")
+    if (
+      sdkVersion !== SUPPORTED_OPENCODE_SDK_VERSION ||
+      serverVersion !== SUPPORTED_OPENCODE_SERVER_VERSION
+    )
       throw new Error(
         `Unsupported observed OpenCode pair: ${sdkVersion}/${serverVersion}`,
       );
@@ -500,8 +509,8 @@ export async function qualifyOpenCodeServer(
   );
   const consumedContractSha256 = consumedOpenCodeContractDigest(document);
   if (
-    expected.sdkVersion !== "1.18.25" ||
-    expected.serverVersion !== "1.18.30" ||
+    expected.sdkVersion !== SUPPORTED_OPENCODE_SDK_VERSION ||
+    expected.serverVersion !== SUPPORTED_OPENCODE_SERVER_VERSION ||
     consumedContractSha256 !== OPENCODE_CONSUMED_CONTRACT_SHA256
   )
     throw new Error("OpenCode served contract is not qualified");

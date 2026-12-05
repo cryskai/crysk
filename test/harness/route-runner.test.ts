@@ -288,7 +288,7 @@ describe("prepareHarnessRunner", () => {
     claude = await executable("claude", "#!/bin/sh\necho ok\n");
     opencode = await executable(
       "opencode",
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "1.18.30"\n  exit 0\nfi\nexit 0\n',
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then\n  echo "1.19.6"\n  exit 0\nfi\nexit 0\n',
     );
     const dataHome = path.join(tmpDir, "xdg-auth");
     const authFile = resolveOpenCodeAuthPath({ XDG_DATA_HOME: dataHome });

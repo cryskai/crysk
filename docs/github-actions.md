@@ -461,9 +461,9 @@ OpenCode's `auth.json` from the secrets, `0600`, for the providers the models na
 writes the repository's `.crysk/config.json`, whose parser refuses `models`. A value the parser refuses in
 either variable, malformed JSON included, fails the run with [`CRYSK-CONFIG-INVALID`](#crysk-config-invalid).
 
-### Pin 1.18.30
+### Pin 1.19.6
 
-The Action installs OpenCode CLI **1.18.30** in its own step, only when the setup step wrote an OpenCode
+The Action installs OpenCode CLI **1.19.6** in its own step, only when the setup step wrote an OpenCode
 auth file from the secrets **or** the models in effect name an `opencode:` model (a free model needs no
 credential, and a self-hosted runner may have its own login). It never uses `latest`. The install appends
 `$HOME/.opencode/bin` to `GITHUB_PATH` so a **later** step (Run Crysk) sees the binary — the install step

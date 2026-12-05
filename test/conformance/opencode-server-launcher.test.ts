@@ -182,6 +182,9 @@ describe("launchOpenCodeServer", () => {
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         permission: { external_directory: "deny" },
       }),
+      // #617: the reviewed repo's own `.opencode` dir must never start an
+      // in-process plugin install (or any write) inside the worktree.
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     });
     fake.finish(0);
     await server.close();
@@ -226,6 +229,7 @@ describe("launchOpenCodeServer", () => {
     expect(Object.keys(env ?? {}).sort()).toEqual([
       "HOME",
       "OPENCODE_CONFIG_CONTENT",
+      "OPENCODE_DISABLE_PROJECT_CONFIG",
     ]);
     fake.finish(0);
     await server.close();
@@ -254,6 +258,7 @@ describe("launchOpenCodeServer", () => {
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         permission: { external_directory: "deny" },
       }),
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     });
     fake.finish(0);
     await server.close();
@@ -309,6 +314,7 @@ describe("launchOpenCodeServer", () => {
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         permission: { external_directory: "deny", bash: "ask" },
       }),
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     });
     fake.finish(0);
     await server.close();
@@ -357,6 +363,7 @@ describe("launchOpenCodeServer", () => {
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         permission: { external_directory: "deny" },
       }),
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     });
     fake.finish(0);
     await server.close();
@@ -596,6 +603,7 @@ describe("projected server launch (#149)", () => {
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         permission: { external_directory: "deny" },
       }),
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     });
   });
 
@@ -628,6 +636,7 @@ describe("projected server launch (#149)", () => {
           read: "ask",
         },
       }),
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     });
   });
 
