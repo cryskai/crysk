@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Releases are no longer copied to `juanmaagd/pr-hero`.** The mirror stays at v0.13.0. A workflow that still says `uses: juanmaagd/pr-hero@v0`, a binary from before the move to `cryskai/crysk` that never upgraded, and the old install URL keep working but stay on v0.13.0. To keep getting updates, change the workflow to `uses: cryskai/crysk@v0`; a binary that upgrades to v0.13.0 reads later upgrades from `cryskai/crysk` on its own.
 
+### Fixed
+
+- **A new finding no longer takes over another finding's thread on a re-review** (#597, #574). A finding with a new claim was kept on any earlier comment from another head within 5 lines, so a different defect next to a still-live finding's thread, or next to the outdated thread of a finding an earlier review had verified gone, got no comment of its own. The summary linked it to the other thread, a claim update was posted there, and `crysk status` and `crysk triage reply` showed it with no comment (`comment_id: null`), so a blocking one could leave the gate red with nothing to reply to. An earlier thread now goes only to a finding that takes over that thread's state row, the same binding `crysk status` reads, and any other finding posts in its own thread. A finding with an unchanged claim keeps its thread as before, and so does every finding on a first review or when the re-review's summary is gone. The 422 recovery and the `post --from --dry-run` preview decide the same way. A different defect that the re-review pairs with the old finding's state row, within 5 lines of it, still takes that row and its thread (#598).
+
 ## [0.13.1] - 2026-12-05
 
 ### Changed

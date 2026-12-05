@@ -435,6 +435,82 @@ describe("matchPostedFindings", () => {
   });
 });
 
+// #597, #574: with thread owners, an earlier thread is kept only by a finding
+// of the row it belongs to. The thread sits at a different head, one line away,
+// with another claim: position alone would match it.
+describe("matchPostedFindings — thread owners", () => {
+  const NEW_HEAD = "ffff999988887777666655554444333322221111";
+  const newFinding = finding("a.ts", 100, {
+    id: "F001",
+    claim: "another defect",
+  });
+  const thread = posted("a.ts", 101, { id: 9 });
+
+  function match(
+    owners:
+      | { commentRow: [number, string][]; findingRow: [string, string][] }
+      | undefined,
+    findings = [newFinding],
+  ) {
+    return matchPostedFindings({
+      findings,
+      posted: [thread],
+      headSha: NEW_HEAD,
+      ...(owners === undefined
+        ? {}
+        : {
+            owners: {
+              commentRow: new Map(owners.commentRow),
+              findingRow: new Map(owners.findingRow),
+            },
+          }),
+    });
+  }
+
+  test("without owners the position decides, as before", () => {
+    expect(match(undefined).persist).toHaveLength(1);
+  });
+
+  test("a thread of another row posts the finding fresh and stays unmatched", () => {
+    const result = match({ commentRow: [[9, "R001"]], findingRow: [] });
+    expect(result.fresh.map((f) => f.id)).toEqual(["F001"]);
+    expect(result.persist).toEqual([]);
+    expect(result.resolved.map((p) => p.id)).toEqual([9]);
+  });
+
+  test("a thread no row owns posts the finding fresh", () => {
+    const result = match({ commentRow: [], findingRow: [["F001", "R002"]] });
+    expect(result.fresh.map((f) => f.id)).toEqual(["F001"]);
+  });
+
+  test("a thread of the finding's own row is kept", () => {
+    const result = match({
+      commentRow: [[9, "R001"]],
+      findingRow: [["F001", "R001"]],
+    });
+    expect(result.persist.map((m) => m.posted.id)).toEqual([9]);
+  });
+
+  test("an unchanged claim keeps its thread whatever the rows say", () => {
+    const result = match({ commentRow: [], findingRow: [] }, [
+      finding("a.ts", 100, { id: "F001" }),
+    ]);
+    expect(result.persist.map((m) => m.posted.id)).toEqual([9]);
+  });
+
+  test("a rejected finding leaves the thread to the finding that owns it", () => {
+    const owner = finding("a.ts", 103, { id: "F002", claim: "reworded" });
+    const result = match(
+      { commentRow: [[9, "R001"]], findingRow: [["F002", "R001"]] },
+      [newFinding, owner],
+    );
+    expect(result.fresh.map((f) => f.id)).toEqual(["F001"]);
+    expect(result.persist.map((m) => [m.finding.id, m.posted.id])).toEqual([
+      ["F002", 9],
+    ]);
+  });
+});
+
 // Tier escalation (advisory posted, blocking found at the same place on a
 // later head) must post fresh, never persist: the gate counts the blocking
 // finding, and an old advisory comment left as the only match would be the
