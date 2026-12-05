@@ -1438,8 +1438,17 @@ export function shouldWaitPrStatus(input: {
 
   // Fresh `/crysk review` or `/crysk recheck` comment: posted within the startup grace
   // window, and no pr-hero commit status has been posted since that comment.
+  // WHY a manual-review hold does not count as that status (#574): it is not a review and does not
+  // answer the command. A push's run that finds the budget used up writes one, and when the push and
+  // the command come together (PR #568: same second) it lands after the command while the command's
+  // own run is still starting. Counting it ended the wait with override-or-fix seven minutes before
+  // the requested review turned the gate green. The startup grace still bounds the wait.
   const gateMs =
-    status.gate.created_at !== null
+    status.gate.created_at !== null &&
+    !isManualReviewHold({
+      state: status.gate.state,
+      description: status.gate.description,
+    })
       ? Date.parse(status.gate.created_at)
       : Number.NEGATIVE_INFINITY;
 
