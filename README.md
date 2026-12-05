@@ -28,8 +28,8 @@ green.
 > protection rule that requires it must move to `crysk`. A workflow file scaffolded before the rename only
 > answers `/pr-hero …`, which is no longer a command: re-run `crysk ci init --force` for it to accept `/crysk …`.
 > The repository moved to `cryskai/crysk` and new workflows use `uses: cryskai/crysk@v0`. `juanmaagd/pr-hero`
-> stays as a mirror with the same tags and releases, so a workflow that still says `uses: juanmaagd/pr-hero@v0`
-> keeps working.
+> stays as a frozen mirror at v0.13.0: a workflow that still says `uses: juanmaagd/pr-hero@v0` keeps working but
+> runs v0.13.0 from then on. Move it to `uses: cryskai/crysk@v0` to keep getting updates.
 
 ## Ways to use it
 

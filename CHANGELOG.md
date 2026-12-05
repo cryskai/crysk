@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Releases are no longer copied to `juanmaagd/pr-hero`.** The mirror stays at v0.13.0. A workflow that still says `uses: juanmaagd/pr-hero@v0`, a binary from before the move to `cryskai/crysk` that never upgraded, and the old install URL keep working but stay on v0.13.0. To keep getting updates, change the workflow to `uses: cryskai/crysk@v0`; a binary that upgrades to v0.13.0 reads later upgrades from `cryskai/crysk` on its own.
+
 ## [0.13.1] - 2026-12-05
 
 ### Changed

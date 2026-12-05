@@ -235,7 +235,7 @@ section describes the sequence; each command is run by the maintainer, never by 
 
 `pr-hero` stays on the registry (an unpublish would break the pinned installs it is meant to carry forward). The GitHub
 Release uploads each binary under both names for one version (§4). The repository moved to `cryskai/crysk`;
-`juanmaagd/pr-hero` is a mirror kept for workflows and binaries that still name it (Step 4d).
+`juanmaagd/pr-hero` is a mirror frozen at v0.13.0 for workflows and binaries that still name it (Step 4d).
 
 ### Step 4d: The repository move (`juanmaagd/pr-hero` → `cryskai/crysk`), one time
 
@@ -253,22 +253,10 @@ So the move keeps a repository at the old name. Each step is run by the maintain
    `https://raw.githubusercontent.com/juanmaagd/pr-hero/main/install.sh` keeps serving the installer.
    Creating it stops GitHub's web and git redirect to `cryskai/crysk`: point local clones at the new remote
    (`git remote set-url origin https://github.com/cryskai/crysk.git`).
-3. **Every final release while the mirror lives also goes to the mirror.** `release.yml`'s `mirror-legacy` job
-   does it after `publish-release`, by running `scripts/mirror-release.sh vX.Y.Z`. The script pushes the release
-   commit to the mirror's `main`, pushes `vX.Y.Z` and force-pushes the moved `v0`, copies the GitHub Release with
-   the same assets and `SHA256SUMS`, and then verifies the result. It downloads and checks the source assets
-   before its first write to the mirror. The floating tag is the release's major (`v0` for 0.x). A binary from
-   before the move (`src/updater.ts` read `juanmaagd/pr-hero`) finds its upgrade there; without the mirrored
-   release, `pr-hero upgrade` on such a binary reports no new version. Prereleases are not mirrored.
-   - The job needs the repository secret `LEGACY_MIRROR_TOKEN`: a fine-grained personal access token of the
-     mirror's owner, on `juanmaagd/pr-hero` only, with **Contents** and **Workflows** set to *Read and write*.
-     Workflows is required because the pushed commits change `.github/workflows/`, and GitHub refuses such a
-     push without it. Without the secret the job fails (after the release is already published): set it and
-     re-run the job. Fine-grained tokens expire, so a red `mirror-legacy` on a later release usually means it
-     needs renewing.
-   - **By hand** (no token, or a failed job): from an up-to-date checkout of `cryskai/crysk`, with `gh` logged in
-     as an account that can write the mirror, run `scripts/mirror-release.sh vX.Y.Z`. The script is idempotent:
-     a re-run verifies what is already there and changes nothing.
+3. **Mirroring ended with v0.13.0** (2026-12-01). Until then every final release was copied to the mirror
+   (its `main`, `vX.Y.Z`, the moved `v0` and the GitHub Release), so binaries from before the move, the old
+   install URL and `uses: juanmaagd/pr-hero@v0` kept upgrading. From v0.14.0 on nothing is copied: those
+   installs stay on v0.13.0. A binary that upgraded to v0.13.0 reads later upgrades from `cryskai/crysk`.
 4. Archive the mirror once the version that drops the legacy names ships; an archived repository keeps serving
    its tags.
 
@@ -372,30 +360,7 @@ Perform these sanity checks immediately following a release:
    - Confirm workflows referencing `cryskai/crysk@v0` or `cryskai/crysk@vX.Y.Z` resolve the new
      release. (Workflows still pinned to the frozen `@v1` continue resolving the last 1.x release, by
      design — they receive no further updates.)
-5. **Mirror** (while `juanmaagd/pr-hero` lives; final releases only; read-only, after Step 4d.3; the
-   `mirror-legacy` job's last step runs the same check, so this repeats it by hand): both tags on
-   the mirror point at the release commit, and the mirror's release is `Latest` and carries exactly the assets
-   of the `cryskai/crysk` release, byte for byte. Set `V` to the release tag; the block runs in a subshell and
-   stops at the first failure without closing your shell:
-   ```bash
-   ( set -euo pipefail
-   V=vX.Y.Z
-   COMMIT=$(git rev-parse --verify "$V^{commit}")      # fails here if the tag is missing or V is mistyped
-   d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
-   for t in v0 "$V"; do                                # annotated tags: compare the commit they point at
-     got=$(git ls-remote https://github.com/juanmaagd/pr-hero.git "refs/tags/$t^{}" | cut -f1)
-     [ "$got" = "$COMMIT" ] || { echo "mirror $t is '${got:-missing}', expected $COMMIT"; exit 1; }
-   done
-   gh release list -R juanmaagd/pr-hero --limit 1 | grep -q "$V.*Latest" || { echo "mirror Latest is not $V"; exit 1; }
-   gh release download "$V" -R cryskai/crysk -D "$d/new"
-   gh release download "$V" -R juanmaagd/pr-hero -D "$d/mirror"
-   diff -r "$d/new" "$d/mirror"                        # same file names, same bytes
-   (cd "$d/mirror" && shasum -a 256 -c SHA256SUMS)
-   [ "$(ls "$d/mirror" | grep -cv '^SHA256SUMS$')" = "$(grep -c . "$d/mirror/SHA256SUMS")" ] \
-     || { echo "an asset has no SHA256SUMS line"; exit 1; }
-   echo "mirror OK" )
-   ```
-6. **Doctor Diagnostic**:
+5. **Doctor Diagnostic**:
    - Run `crysk doctor` locally to verify runtime integrity and toolchain health.
 
 ---
