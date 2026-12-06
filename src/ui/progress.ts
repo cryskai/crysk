@@ -163,7 +163,13 @@ export function startLineRenderer(startedAtMs: number): ProgressRenderer {
         case "hunter-finished":
           // A failed hunter is honest, not alarming: one dead hunter is a
           // partial run, never an abort.
-          line(`hunter ${event.hunter}: ${finishedText(event)}`);
+          line(
+            `hunter ${event.hunter}${
+              event.batch === undefined
+                ? ""
+                : ` (part ${event.batch.index} of ${event.batch.of})`
+            }: ${finishedText(event)}`,
+          );
           return;
         case "dedupe-finished":
           line(

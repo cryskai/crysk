@@ -51,6 +51,10 @@ interface PanelHunter {
   retry?: { attempt: number; maxAttempts: number; reason: string };
   // Why the step failed, as the pipeline's event carried it (#314).
   failureReason?: string;
+  // A segmented hunter: segment steps not settled yet, and whether any failed.
+  // The row settles only when the last one does.
+  pendingBatches?: number;
+  batchFailed?: boolean;
 }
 
 interface PanelSummarizer {
@@ -126,15 +130,18 @@ export function applyProgressEvent(
       for (const key of event.hunters) {
         const row = state.hunters.find((h) => h.key === key);
         const model = event.models?.[key];
-        if (row) {
-          row.status = "running";
-          if (model !== undefined) row.model = model;
-        } else {
-          state.hunters.push({
-            key,
-            status: "running",
-            ...(model === undefined ? {} : { model }),
-          });
+        const batches = event.batches?.[key];
+        const target =
+          row ??
+          (state.hunters[
+            state.hunters.push({ key, status: "running" }) - 1
+          ] as PanelHunter);
+        target.status = "running";
+        if (model !== undefined) target.model = model;
+        if (batches !== undefined && batches > 1) {
+          target.pendingBatches = batches;
+          target.batchFailed = false;
+          target.drafts = 0;
         }
       }
       return;
@@ -142,6 +149,23 @@ export function applyProgressEvent(
     case "hunter-finished": {
       const row = state.hunters.find((h) => h.key === event.hunter);
       if (!row) return;
+      if (event.batch !== undefined && row.pendingBatches !== undefined) {
+        // One segment of a segmented hunter: count it, keep the first failure,
+        // and settle the row only on the last segment.
+        row.pendingBatches -= 1;
+        row.durationMs = Math.max(row.durationMs ?? 0, event.durationMs);
+        row.drafts = (row.drafts ?? 0) + (event.drafts ?? 0);
+        if (!event.ok) {
+          if (!row.batchFailed && event.reason !== undefined) {
+            row.failureReason = event.reason;
+          }
+          row.batchFailed = true;
+        }
+        if (row.pendingBatches <= 0) {
+          row.status = row.batchFailed ? "failed" : "done";
+        }
+        return;
+      }
       row.status = event.ok ? "done" : "failed";
       row.durationMs = event.durationMs;
       if (event.drafts !== undefined) row.drafts = event.drafts;
@@ -205,11 +229,17 @@ export function applyProgressEvent(
       // watches for minutes at a time. A refuter step's retry is reported on
       // the non-TTY line renderer, where nothing competes for the space, and
       // a leaf under a leaf would bury the verdict the row exists to show.
-      const key = event.step.startsWith("hunter-")
+      // A segment step `hunter-<key>-b<i>` belongs to the hunter's row.
+      const raw = event.step.startsWith("hunter-")
         ? event.step.slice("hunter-".length)
         : undefined;
-      if (key === undefined) return;
-      const row = state.hunters.find((h) => h.key === key);
+      if (raw === undefined) return;
+      const base = raw.replace(/-b\d+$/, "");
+      const row =
+        state.hunters.find((h) => h.key === raw) ??
+        state.hunters.find(
+          (h) => h.key === base && h.pendingBatches !== undefined,
+        );
       if (!row) return;
       row.retry = {
         attempt: event.attempt,

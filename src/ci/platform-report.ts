@@ -485,6 +485,14 @@ function stepMatch(
   if (stepName === key || stepName === stem || stepName === `hunter-${key}`) {
     return "exact";
   }
+  // A segmented hunter (odd/tasks/segmented-hunter.md S5) runs one step per
+  // diff group, `hunter-<key>-b<i>`, all of them the hunter's own row.
+  if (
+    /^\d+$/.test(stepName.slice(`hunter-${key}-b`.length)) &&
+    stepName.startsWith(`hunter-${key}-b`)
+  ) {
+    return "fan-out";
+  }
   return stepName.startsWith(`${stem}-`) ? "fan-out" : undefined;
 }
 

@@ -38,6 +38,7 @@ import { attemptEvidencePath } from "../src/execution/step-artifacts";
 
 async function realAttemptFixture(
   backend: "claude-code" | "opencode" = "claude-code",
+  stepName = "hunter",
 ) {
   const root = await mkdtemp(path.join(tmpdir(), "prhero-qualified-bench-"));
   const binary = path.join(root, "binary");
@@ -164,7 +165,7 @@ async function realAttemptFixture(
     classifyFailure: () => undefined,
   };
   const step = {
-    name: "hunter",
+    name: stepName,
     systemPromptPath: path.join(root, "system.md"),
     mcpConfigPath: path.join(root, "mcp.json"),
     prompt: "review",
@@ -208,7 +209,7 @@ async function realAttemptFixture(
   const pipeline = {
     steps: [
       {
-        name: "hunter",
+        name: stepName,
         status: "ok",
         attempts: 1,
         outPath: step.outPath,
@@ -867,4 +868,25 @@ test("frozen route plan fingerprint equals the one the review command builds", a
     });
     expect(frozen.routeFingerprint).toBe(review.routeFingerprint);
   }
+});
+
+// A batched review (CRYSK_HUNTER_BATCH_LINES) runs a hunter as `hunter-<key>-b<i>`
+// steps; the run qualifies only when pipeline.json records that batching fired.
+test("batched hunter steps satisfy their scheduled hunter only when the run records hunter_batches", async () => {
+  const x = await realAttemptFixture("claude-code", "hunter-b1");
+  await writeFile(
+    path.join(x.root, "pipeline.json"),
+    JSON.stringify({
+      ...x.pipeline,
+      hunter_batches: { max_lines: 1, groups: [["a"]] },
+    }),
+  );
+  const ok = await loadQualifiedReview(x.root, x.identity);
+  expect(ok.reason).toBeUndefined();
+  expect(ok.qualified).toBe(true);
+  await writeFile(
+    path.join(x.root, "pipeline.json"),
+    JSON.stringify(x.pipeline),
+  );
+  expect((await loadQualifiedReview(x.root, x.identity)).qualified).toBe(false);
 });
