@@ -116,7 +116,13 @@ async function outsidePullUrl(
 // Where a reply goes: the finding's own comment thread, or, for a finding with no comment of its own,
 // a top-level comment that names the summary row it is listed in.
 type ReplyTarget =
-  | { kind: "thread"; parent: { id: number; channel: "review" | "issue" } }
+  // `path` and `line` are where the finding's comment says it sits: the reply names them (#574).
+  | {
+      kind: "thread";
+      parent: { id: number; channel: "review" | "issue" };
+      path: string;
+      line: number;
+    }
   // A finding with no comment of its own: answered by a top-level comment that names its row.
   | {
       kind: "row";
@@ -189,6 +195,8 @@ async function postedFindingFromPr(
           id: finding.comment_id,
           channel: finding.channel === "inline" ? "review" : "issue",
         },
+        path: finding.path,
+        line: finding.line,
       },
       headSha,
       answeredTag: answeredTagAt(finding, headSha),
@@ -407,6 +415,8 @@ async function postedFindingFromRunDir(input: {
     target: {
       kind: "thread",
       parent: { id: match.posted.id, channel: match.posted.channel },
+      path: match.posted.marker.path,
+      line: match.posted.marker.line,
     },
     headSha: doc.head_sha,
     reasoning,
@@ -514,8 +524,22 @@ export async function runTriageReplyCommand(input: {
   };
   // The visible line a summary-row reply carries in place of the thread it does not have: it names
   // the row and links the summary, the only place the finding is listed.
+  // WHY a thread reply names its finding too (#574 item 4): GitHub lists each reply on its own in the
+  // conversation and collapses a resolved or outdated thread, so a reply that only says "applied"
+  // reads as answering nothing. A review reply links its finding's comment; an outside-channel reply
+  // already carries that link in its `In reply to:` line, which status reads to bind it.
   let subject: string | undefined;
-  if (replyTarget.kind === "row") {
+  if (replyTarget.kind === "thread") {
+    const named = `Finding ${input.findingId} · \`${replyTarget.path}:${replyTarget.line}\``;
+    const pullUrl =
+      replyTarget.parent.channel === "review"
+        ? await outsidePullUrl(operatorRoot, prNumber, spawnFn)
+        : undefined;
+    subject =
+      pullUrl === undefined
+        ? named
+        : `${named} · [the finding's comment](${pullUrl}#discussion_r${replyTarget.parent.id})`;
+  } else {
     const pullUrl = await outsidePullUrl(operatorRoot, prNumber, spawnFn);
     const summaryLink =
       pullUrl === undefined
@@ -525,10 +549,7 @@ export async function runTriageReplyCommand(input: {
       `Finding ${replyTarget.rowId} · \`${replyTarget.path}:${replyTarget.line}\` · ` +
       `outside the diff, ${summaryLink}`;
   }
-  const body =
-    subject === undefined
-      ? renderTriageReplyBody(fields, reasoning)
-      : renderTriageReplyBody(fields, reasoning, subject);
+  const body = renderTriageReplyBody(fields, reasoning, subject);
   const resolveDecision = decideThreadResolve({
     channel: replyTarget.kind === "row" ? "issue" : replyTarget.parent.channel,
     verdict: input.verdict,

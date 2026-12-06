@@ -198,6 +198,17 @@ export interface PostedFindingComment {
   shownFingerprint?: string;
 }
 
+// Who each earlier finding thread belongs to, as the readers bind it, and which
+// row each finding of this run will hold (pr/thread-owners.ts). Absent when the
+// run has no re-review state to read them from: the matcher then behaves as before.
+export interface ThreadOwners {
+  // Comment id to the row id it is bound to. A comment with no entry belongs to
+  // no row this run knows: its finding is gone.
+  commentRow: ReadonlyMap<number, string>;
+  // Finding id to the row it takes over. A finding with no entry gets a new row.
+  findingRow: ReadonlyMap<string, string>;
+}
+
 export interface FindingMatch {
   finding: PrHeroFindingRef;
   posted: PostedFindingComment;
@@ -337,6 +348,7 @@ export function matchPostedFindings(input: {
   posted: PostedFindingComment[];
   headSha: string;
   window?: number;
+  owners?: ThreadOwners;
 }): MatchResult {
   const window = input.window ?? FINDING_LINE_WINDOW;
   const available = new Set(input.posted);
@@ -383,6 +395,30 @@ export function matchPostedFindings(input: {
       fresh.push(finding);
       continue;
     }
+    // WHY a thread is kept only by a finding of the row it belongs to (#597,
+    // #574): position alone handed a NEW finding the thread of a different
+    // finding that sat within the window, while every reader binds that thread
+    // back to its own row. The new finding then had no comment, the summary
+    // linked it to the other finding's thread, and no reply could answer it.
+    // A thread whose row is gone (verified gone by an earlier review) is no
+    // finding's thread either. Same shape as the tier guard above: it runs on
+    // the WINNER and the finding posts fresh, it never falls through to the
+    // next candidate, and the comment stays available for its own finding.
+    // An unchanged claim fingerprint is never questioned: that is the same
+    // finding whatever the rows say.
+    if (
+      input.owners !== undefined &&
+      winner.marker.c !== claimFingerprint(finding.claim)
+    ) {
+      const owner = input.owners.commentRow.get(winner.id);
+      if (
+        owner === undefined ||
+        owner !== input.owners.findingRow.get(finding.id)
+      ) {
+        fresh.push(finding);
+        continue;
+      }
+    }
     available.delete(winner);
     persist.push({ finding, posted: winner });
   }
@@ -425,6 +461,7 @@ export function buildPostPlan(input: {
   window?: number;
   // Ids of the findings below `post_min_severity`. Absent posts everything.
   hiddenIds?: ReadonlySet<string>;
+  owners?: ThreadOwners;
 }): PostPlan {
   // Resolve post lines BEFORE matching: a re-anchored finding (544 → 938)
   // has to compare against a prior comment stored at 938, or a re-run on
@@ -441,6 +478,7 @@ export function buildPostPlan(input: {
     posted: input.posted,
     headSha: input.headSha,
     window: input.window,
+    owners: input.owners,
   });
   const reviewComments: PostableFinding[] = [];
   const issueComments: PostableFinding[] = [];

@@ -193,6 +193,7 @@ const MIGRATED_DOMAINS: MigratedDomain[] = [
       "status",
       "target",
       "teardown",
+      "thread-owners",
       "worktree-setup",
     ],
   },

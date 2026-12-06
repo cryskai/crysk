@@ -296,6 +296,7 @@ export async function loadQualifiedReview(
       throw new Error("incomplete or mismatched findings");
     const pipeline = (await readEvidenceFile(root, "pipeline.json")).value as {
       route_fingerprint?: string;
+      hunter_batches?: unknown;
       steps?: Array<{
         name: string;
         status?: string;
@@ -315,7 +316,15 @@ export async function loadQualifiedReview(
       !Array.isArray(pipeline.steps) ||
       !pipeline.steps.length ||
       identity.requiredSteps.some(
-        (name) => !pipeline.steps?.some((s) => s.name === name),
+        (name) =>
+          !pipeline.steps?.some(
+            (s) =>
+              s.name === name ||
+              // A batched review runs a hunter as `<name>-b<i>` steps
+              // (CRYSK_HUNTER_BATCH_LINES); only accept them when the run says so.
+              (pipeline.hunter_batches !== undefined &&
+                new RegExp(`^${name}-b\\d+$`).test(s.name)),
+          ),
       )
     )
       throw new Error("missing expected steps");

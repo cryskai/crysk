@@ -541,6 +541,9 @@ describe("runTriageReplyCommand", () => {
       expect(post?.argv.join(" ")).not.toContain("in_reply_to=11");
       expect(post?.stdin).toContain("<!-- crysk-triage tag=applied");
       expect(post?.stdin).toContain("✅ **APPLIED**");
+      // #574 item 4: GitHub lists the reply on its own in the timeline, and collapses a resolved
+      // thread, so the reply names the finding it answers.
+      expect(post?.stdin).toContain(`Finding F001 · \`${F001_PATH}:144\``);
       expect(post?.stdin).toContain("Fixed by resetting the latch on unmount.");
       expect(
         calls.some((call) =>
@@ -1580,7 +1583,46 @@ describe("runTriageReplyCommand — without a run directory", () => {
       expect(post?.stdin).toContain(
         `<!-- crysk-triage tag=applied head=${RUN_HEAD} actor=agent -->`,
       );
+      expect(post?.stdin).toContain(`Finding R001 · \`${F001_PATH}:144\``);
       expect(post?.stdin).toContain("Fixed by resetting the latch on unmount.");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("a thread reply links the finding's comment when the PR's web URL is readable (#574)", async () => {
+    const { bodyFile, cleanup } = await bodyOnly();
+    try {
+      const { spawnFn, calls } = makeFakeGh([
+        {
+          match: ["repo", "view", "--json", "url"],
+          response: { stdout: "https://github.com/o/r\n" },
+        },
+        ...prScript(),
+      ]);
+      const exitCode = await runTriageReplyCommand({
+        operatorRoot: OPERATOR_ROOT,
+        pr: 42,
+        findingId: "R001",
+        tag: "applied",
+        bodyFile,
+        dryRun: false,
+        spawnFn,
+      });
+      expect(exitCode).toBe(0);
+      const post = calls.find(
+        (call) =>
+          call.argv.includes("--method") &&
+          call.argv.join(" ").includes("pulls/42/comments"),
+      );
+      const stdin = post?.stdin ?? "";
+      expect(stdin).toContain(
+        `Finding R001 · \`${F001_PATH}:144\` · [the finding's comment](https://github.com/o/r/pull/42#discussion_r22)`,
+      );
+      // The marker stays the first line: every reader of a reply finds it there.
+      expect(stdin.split("\n")[0]).toBe(
+        `<!-- crysk-triage tag=applied head=${RUN_HEAD} actor=agent -->`,
+      );
     } finally {
       await cleanup();
     }

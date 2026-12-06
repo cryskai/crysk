@@ -216,6 +216,9 @@ export async function runPostCommand(input: {
         trust,
         spawnFn,
         postMinSeverity: input.postMinSeverity,
+        // The same re-review the post passes, so the preview keeps the same
+        // threads off other findings that the post will (pr/thread-owners.ts).
+        ...(rereview === undefined ? {} : { rereview, rereviewPriors: [] }),
       });
     // The preview refuses whatever the post would refuse. A dry run that
     // prints a plan for a run dir the live path then rejects is a $0 gate
