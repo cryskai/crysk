@@ -33,6 +33,7 @@ import {
   type CommitStatusFact,
   claimFingerprint,
   findingMarker,
+  manualReviewHoldDescription,
   PR_COMMENT_MARKER_PREFIX,
   PR_FINDING_MARKER_PREFIX,
 } from "#pr/preflight";
@@ -2699,6 +2700,52 @@ describe("shouldWaitPrStatus", () => {
       ).toBe(true);
     },
   );
+
+  // #574 item 6, as it happened on PR #568: a push and a `/crysk review` in the same second. The push's
+  // run found the budget used up and wrote its manual-review hold 27 s AFTER the comment, while the
+  // comment's own run was still starting. A hold is not a review and does not answer the command, so
+  // --wait keeps waiting for the requested review, and still only within the startup grace.
+  test("keeps waiting for a requested review when a manual-review hold lands after the command (#574)", () => {
+    const commentIso = new Date(NOW - 30_000).toISOString();
+    const hold = gate(
+      "pending",
+      manualReviewHoldDescription(
+        "review budget for this PR is used up",
+        "37830e2aa1b2c3d4e5f60718293a4b5c6d7e8f90",
+      ),
+      0.05,
+    );
+    const status = buildPrStatus(input({ statuses: [hold] }));
+    expect(status.next_action).toBe("override-or-fix");
+    const comments = [
+      { id: 10, body: "/crysk review", created_at: commentIso },
+    ];
+    expect(
+      shouldWaitPrStatus({
+        status,
+        issueComments: comments,
+        nowMs: NOW,
+        elapsedMs: 0,
+      }),
+    ).toBe(true);
+    expect(
+      shouldWaitPrStatus({
+        status,
+        issueComments: comments,
+        nowMs: NOW + STATUS_WAIT_STARTUP_GRACE_MS,
+        elapsedMs: STATUS_WAIT_STARTUP_GRACE_MS,
+      }),
+    ).toBe(false);
+    // Without a command, the hold is the settled answer.
+    expect(
+      shouldWaitPrStatus({
+        status,
+        issueComments: [],
+        nowMs: NOW,
+        elapsedMs: 0,
+      }),
+    ).toBe(false);
+  });
 
   test("does not wait when the trigger comment is older than gate.created_at or older than startup grace", () => {
     const olderCommentIso = new Date(NOW - 60_000).toISOString();
