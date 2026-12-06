@@ -45,6 +45,19 @@ describe("startLineRenderer failure lines", () => {
     expect(written.join("")).not.toContain("\x1b");
   });
 
+  test("a segment's line names which segment settled", () => {
+    const renderer = startLineRenderer(performance.now());
+    renderer.onProgress({
+      kind: "hunter-finished",
+      hunter: "general",
+      ok: true,
+      durationMs: 7_000,
+      drafts: 1,
+      batch: { index: 2, of: 4 },
+    });
+    expect(texts()).toEqual(["hunter general (part 2 of 4): done"]);
+  });
+
   test("a failure with no reason keeps the original wording", () => {
     const renderer = startLineRenderer(performance.now());
     renderer.onProgress({

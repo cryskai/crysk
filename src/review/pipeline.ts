@@ -465,6 +465,9 @@ export type PipelineProgressEvent =
       // key -> the model resolveModel actually chose. Only the pipeline knows
       // it: the CLI sees spec/frontmatter overrides, not the outcome.
       models?: Record<string, string>;
+      // key -> how many segment steps a segmented hunter runs. Absent for a
+      // hunter that runs one step.
+      batches?: Record<string, number>;
     }
   | {
       kind: "hunter-finished";
@@ -477,6 +480,8 @@ export type PipelineProgressEvent =
       // Why a failed step failed, one short line (see stepFailureReason).
       // Absent on success, and on a failure that left no witness.
       reason?: string;
+      // Which segment step settled, on a segmented hunter (1-based).
+      batch?: { index: number; of: number };
     }
   | { kind: "dedupe-finished"; drafts: number; findings: number }
   | {
@@ -1968,6 +1973,8 @@ async function execute(
     spec: StepSpec;
     meta: StepMeta;
     shared: boolean;
+    // 0-based segment of a segmented hunter; 0 for an unsegmented one.
+    batchIndex: number;
   }> = [];
   // Hunter batches (exp/single-hunter T9, CRYSK_HUNTER_BATCH_LINES). WHY: one
   // hunter given a very large diff leaves hunks unexamined, so above N changed
@@ -2097,7 +2104,7 @@ async function execute(
       onRetry: (info) => emit(deps, { kind: "step-retry", ...info }),
     };
     const meta = stepMeta(spec);
-    hunterSpecs.push({ agent: hunter, spec, meta, shared });
+    hunterSpecs.push({ agent: hunter, spec, meta, shared, batchIndex });
     state.steps.push(meta);
   }
 
@@ -2184,6 +2191,13 @@ async function execute(
     models: Object.fromEntries(
       hunterSpecs.map(({ agent, spec }) => [agent.key, spec.model]),
     ),
+    ...(batches === undefined
+      ? {}
+      : {
+          batches: Object.fromEntries(
+            hunterSpecs.map(({ agent }) => [agent.key, batches.length]),
+          ),
+        }),
   });
   if (summarizerConstructionFailed) {
     emit(deps, {
@@ -2343,8 +2357,12 @@ async function execute(
   }
 
   const settled = await Promise.allSettled([
-    ...hunterSpecs.map(({ agent, spec }) => {
+    ...hunterSpecs.map(({ agent, spec, batchIndex }) => {
       const key = agent.key;
+      const batch =
+        batches === undefined
+          ? {}
+          : { batch: { index: batchIndex + 1, of: batches.length } };
       const startedAt = Date.now();
       const promise: Promise<StepResult> = abortedDuringWarmup
         ? Promise.resolve({
@@ -2369,6 +2387,7 @@ async function execute(
           emit(deps, {
             kind: "hunter-finished",
             hunter: key,
+            ...batch,
             ok: result.status === "ok",
             durationMs: Date.now() - startedAt,
             ...(drafts === undefined ? {} : { drafts }),
@@ -2381,6 +2400,7 @@ async function execute(
           emit(deps, {
             kind: "hunter-finished",
             hunter: key,
+            ...batch,
             ok: false,
             durationMs: Date.now() - startedAt,
             ...failureReasonField(rejectionReason(error)),

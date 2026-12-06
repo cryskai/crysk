@@ -614,3 +614,84 @@ describe("the height bound", () => {
     expect(rendered.join("\n")).not.toContain("\x1b[");
   });
 });
+
+describe("a segmented hunter (several steps, one row)", () => {
+  function segmented(): PanelState {
+    const state = createPanelState("PR #1", 0, ["general"]);
+    applyProgressEvent(
+      state,
+      {
+        kind: "hunters-started",
+        hunters: ["general"],
+        batches: { general: 3 },
+      },
+      1_000,
+    );
+    return state;
+  }
+  const finished = (
+    state: PanelState,
+    index: number,
+    ok: boolean,
+    durationMs: number,
+    extra: { drafts?: number; reason?: string } = {},
+  ) =>
+    applyProgressEvent(
+      state,
+      {
+        kind: "hunter-finished",
+        hunter: "general",
+        ok,
+        durationMs,
+        batch: { index, of: 3 },
+        ...extra,
+      },
+      2_000,
+    );
+
+  test("the row stays running until every segment settles, then sums drafts", () => {
+    const state = segmented();
+    finished(state, 1, true, 5_000, { drafts: 2 });
+    expect(state.hunters[0]?.status).toBe("running");
+    finished(state, 3, true, 9_000, { drafts: 1 });
+    expect(state.hunters[0]?.status).toBe("running");
+    finished(state, 2, true, 7_000, { drafts: 0 });
+    expect(state.hunters[0]).toMatchObject({
+      status: "done",
+      drafts: 3,
+      durationMs: 9_000,
+    });
+  });
+
+  test("a failed segment marks the row failed even when a later one succeeds", () => {
+    const state = segmented();
+    finished(state, 1, false, 4_000, { reason: "timed out" });
+    finished(state, 2, true, 6_000, { drafts: 2 });
+    finished(state, 3, true, 8_000, { drafts: 1 });
+    expect(state.hunters[0]).toMatchObject({
+      status: "failed",
+      failureReason: "timed out",
+      drafts: 3,
+    });
+  });
+
+  test("a segment step's retry reaches the hunter's row", () => {
+    const state = segmented();
+    applyProgressEvent(
+      state,
+      {
+        kind: "step-retry",
+        step: "hunter-general-b2",
+        attempt: 2,
+        maxAttempts: 2,
+        reason: "transient",
+      },
+      2_000,
+    );
+    expect(state.hunters[0]?.retry).toEqual({
+      attempt: 2,
+      maxAttempts: 2,
+      reason: "transient",
+    });
+  });
+});
