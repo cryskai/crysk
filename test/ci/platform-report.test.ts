@@ -670,6 +670,30 @@ describe("buildRunReport: the token split", () => {
     expect(agent(body, "summary")?.tokens).toEqual(tokensOf([1, 100, 10, 9]));
   });
 
+  test("segment steps of a hunter (hunter-<key>-b<i>) sum into the hunter's row with its model", () => {
+    const run = cachedRun("subscription");
+    const steps = run.pipeline.steps.filter(
+      (step) => step.name !== "hunter-reliability",
+    );
+    steps.push(
+      {
+        name: "hunter-reliability-b1",
+        model: "claude-sonnet-4-5",
+        usage_v2: usageV2("subscription", [3, 2000, 100, 120]),
+      },
+      {
+        name: "hunter-reliability-b2",
+        model: "claude-sonnet-4-5",
+        usage_v2: usageV2("subscription", [2, 1000, 100, 80]),
+      },
+    );
+    const body = report({ ...run, pipeline: { ...run.pipeline, steps } });
+    expect(agent(body, "reliability")?.model).toBe("claude-sonnet-4-5");
+    expect(agent(body, "reliability")?.tokens).toEqual(
+      tokensOf([5, 3000, 200, 200]),
+    );
+  });
+
   test("a metered run sends the same token split", () => {
     const body = report(cachedRun("metered"));
     expect(body?.usage.tokens).toEqual(tokensOf([10, 5000, 700, 300]));

@@ -1149,6 +1149,26 @@ describe("localReviewSpec", () => {
     expect(() => validateReviewSpec(spec)).not.toThrow();
   });
 
+  test("CRYSK_HUNTER_BATCH_FILES sets hunterBatchFiles; unset or 0 leaves the spec byte-identical", () => {
+    const today = localReviewSpec({});
+    expect(today).not.toHaveProperty("hunterBatchFiles");
+    expect(localReviewSpec({ CRYSK_HUNTER_BATCH_FILES: "0" })).toEqual(today);
+    const spec = localReviewSpec({ CRYSK_HUNTER_BATCH_FILES: " 8 " });
+    expect(spec.hunterBatchFiles).toBe(8);
+    expect(spec.agents).toEqual(today.agents);
+    let caught: unknown;
+    try {
+      localReviewSpec({ CRYSK_HUNTER_BATCH_FILES: "8x" });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CliUsageError);
+    expect((caught as Error).message).toContain("CRYSK_HUNTER_BATCH_FILES");
+    expect((caught as Error).message).toContain(
+      "changed files per hunter batch",
+    );
+  });
+
   test("a non-integer or negative CRYSK_HUNTER_BATCH_LINES is a usage error naming it", () => {
     for (const value of ["-5", "1.5", "abc", "10x", "1e3"]) {
       let caught: unknown;

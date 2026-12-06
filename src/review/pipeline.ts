@@ -204,7 +204,8 @@ import {
 import {
   type DiffLineGroup,
   type ExcludedPath,
-  groupDiffByChangedLines,
+  groupDiffByModule,
+  type HunterBatchBudget,
 } from "./size-gate";
 import {
   DEFAULT_STEP_MAX_ATTEMPTS,
@@ -1466,7 +1467,11 @@ interface RunState {
   reviewInstructions?: string;
   parityFired: boolean;
   // pipeline.json's `hunter_batches`: set only when batching fired.
-  hunterBatches?: { max_lines: number; groups: string[][] };
+  hunterBatches?: {
+    max_lines?: number;
+    max_files?: number;
+    groups: string[][];
+  };
   hunterCount: number;
   hunterFailures: number;
   // One entry per failed hunter step, in the order they settled. The CLI record
@@ -1971,7 +1976,8 @@ async function execute(
   // existing dedupe merges findings across batches; nothing after it changes.
   // Undefined when the knob is off, the diff is at or below N, or the files
   // form a single group: then the fan-out is exactly the unbatched one.
-  const batches = planHunterBatches(patch, reviewSpec.hunterBatchLines);
+  const batchBudget = hunterBatchBudget(reviewSpec);
+  const batches = planHunterBatches(patch, batchBudget);
   const allBatchPaths = batches?.flatMap((group) => group.paths) ?? [];
   // One step per hunter, or per hunter and batch; hunter-major order.
   const hunterSteps = (huntersAdmitted ? hunters : []).flatMap((hunter) =>
@@ -1983,13 +1989,14 @@ async function execute(
   );
   // Recorded only when batched steps were actually built: a run that spawns
   // no hunter (skipped discovery, a ceiling before admission) batched nothing.
-  if (
-    batches !== undefined &&
-    hunterSteps.length > 0 &&
-    reviewSpec.hunterBatchLines !== undefined
-  ) {
+  if (batches !== undefined && hunterSteps.length > 0) {
     state.hunterBatches = {
-      max_lines: reviewSpec.hunterBatchLines,
+      ...(batchBudget.maxLines === undefined
+        ? {}
+        : { max_lines: batchBudget.maxLines }),
+      ...(batchBudget.maxFiles === undefined
+        ? {}
+        : { max_files: batchBudget.maxFiles }),
       groups: batches.map((group) => group.paths),
     };
   }
@@ -4496,17 +4503,35 @@ function mergeAgentEntry(
   };
 }
 
+// A knob absent or 0 does not bind.
+function hunterBatchBudget(spec: ReviewSpec): HunterBatchBudget {
+  const positive = (value: number | undefined) =>
+    value !== undefined && value > 0 ? value : undefined;
+  const maxLines = positive(spec.hunterBatchLines);
+  const maxFiles = positive(spec.hunterBatchFiles);
+  return {
+    ...(maxLines === undefined ? {} : { maxLines }),
+    ...(maxFiles === undefined ? {} : { maxFiles }),
+  };
+}
+
 // The groups a batched run fans each hunter over, or undefined when batching
-// does not fire: knob off (absent or 0), the diff at or below N changed lines,
-// or a diff whose files form one group anyway (a single oversized file).
+// does not fire: both knobs off, the diff within every budget, or a diff whose
+// files form one group anyway (a single oversized file).
 function planHunterBatches(
   patch: string,
-  maxLines: number | undefined,
+  budget: HunterBatchBudget,
 ): DiffLineGroup[] | undefined {
-  if (maxLines === undefined || maxLines <= 0) return undefined;
-  const groups = groupDiffByChangedLines(patch, maxLines);
-  const total = groups.reduce((sum, group) => sum + group.changedLines, 0);
-  if (total <= maxLines || groups.length < 2) return undefined;
+  if (budget.maxLines === undefined && budget.maxFiles === undefined) {
+    return undefined;
+  }
+  const groups = groupDiffByModule(patch, budget);
+  const lines = groups.reduce((sum, group) => sum + group.changedLines, 0);
+  const files = groups.reduce((sum, group) => sum + group.paths.length, 0);
+  const over =
+    (budget.maxLines !== undefined && lines > budget.maxLines) ||
+    (budget.maxFiles !== undefined && files > budget.maxFiles);
+  if (!over || groups.length < 2) return undefined;
   return groups;
 }
 

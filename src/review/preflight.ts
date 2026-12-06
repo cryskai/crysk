@@ -2326,6 +2326,16 @@ export function localReviewSpec(
     { kind: "config-parse", source: "extra-hunters" },
     () => parseHunterBatchLines(readBrandEnv(env, "HUNTER_BATCH_LINES")),
   );
+  // CRYSK_HUNTER_BATCH_FILES: the same rule, counted in changed files
+  // (ReviewSpec.hunterBatchFiles).
+  const batchFiles = withUsageClass(
+    { kind: "config-parse", source: "extra-hunters" },
+    () =>
+      parseHunterBatchLines(
+        readBrandEnv(env, "HUNTER_BATCH_FILES"),
+        "changed files per hunter batch",
+      ),
+  );
   return {
     agents: [
       { key: "general", file: "deep-review-general.md", role: "hunter" },
@@ -2337,18 +2347,22 @@ export function localReviewSpec(
       { key: "refuter", file: "review-refuter.md", role: "refuter" },
     ],
     ...(batchLines > 0 ? { hunterBatchLines: batchLines } : {}),
+    ...(batchFiles > 0 ? { hunterBatchFiles: batchFiles } : {}),
   };
 }
 
 // Strict like parseExtraHunters: a value that is not a plain non-negative
 // integer fails loud rather than silently running unbatched.
-function parseHunterBatchLines(read: BrandEnvValue | undefined): number {
+function parseHunterBatchLines(
+  read: BrandEnvValue | undefined,
+  unit = "changed lines per hunter batch",
+): number {
   if (read === undefined) return 0;
   const trimmed = read.value.trim();
   if (trimmed === "") return 0;
   if (!/^\d+$/.test(trimmed)) {
     throw new CliUsageError(
-      `${read.name} must be a non-negative integer (changed lines per hunter batch), got: ${JSON.stringify(read.value)}`,
+      `${read.name} must be a non-negative integer (${unit}), got: ${JSON.stringify(read.value)}`,
     );
   }
   return Number.parseInt(trimmed, 10);

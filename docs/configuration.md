@@ -117,6 +117,14 @@ The general hunter is the only hunter a review runs; "other hunters" are the one
 `CRYSK_EXTRA_HUNTERS`. On `claude` it runs the model it was measured on. On `openai` Sol 6.2 is a choice made
 without a measurement: no OpenAI run of the general hunter has been measured yet.
 
+**Segmenting a large diff (experimental, off by default).** `CRYSK_HUNTER_BATCH_LINES=<n>` and
+`CRYSK_HUNTER_BATCH_FILES=<n>` split a diff above `n` changed lines or `n` changed files into groups and run each
+hunter once per group, as steps `hunter-<key>-b1`, `hunter-<key>-b2`, ... Files are grouped by module (the
+directory without `src/`, `lib/`, `test/`, cut to three levels), a test file goes with the changed source file of
+the same name, and a module larger than a budget is split. Each step sees only its group's patch and the list of
+the other changed files, which it may read for context. Unset or `0` leaves the review as it is. A value that is
+not a whole number stops the review with an error naming the variable.
+
 - `profile` is person-only, like `models`: it chooses the model and the bill, so a repo file cannot set it. An
   unknown value is refused and the message names the known profiles.
 - With no `profile`, a review runs `claude`, exactly as before. `claude` is also the fallback for a role a

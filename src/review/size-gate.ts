@@ -619,34 +619,158 @@ function recordChangedLines(record: string): number {
   return count;
 }
 
-// Greedy grouping in diff order (exp/single-hunter T9): a file joins the
-// current group while the group stays at or under `maxLines`; a file larger
-// than `maxLines` forms its own group. Every record lands in exactly one
-// group, so the groups' patches concatenate back to the input. A leading
-// record with no path (never emitted by git) rides in the first group.
-export function groupDiffByChangedLines(
+// Budgets of one hunter batch. A limit left undefined does not bind.
+export interface HunterBatchBudget {
+  maxLines?: number;
+  maxFiles?: number;
+}
+
+// Directory names that say where a file sits in a package's layout, not
+// which module it belongs to: `src/review/x.ts` and `test/review/x.test.ts`
+// are the same module.
+const LAYOUT_DIRS = new Set([
+  "src",
+  "lib",
+  "test",
+  "tests",
+  "__tests__",
+  "spec",
+  "specs",
+]);
+const MODULE_DEPTH = 3;
+const TEST_SUFFIX = /[._-](test|spec)$/;
+
+function fileStem(filePath: string): string {
+  const base = filePath.slice(filePath.lastIndexOf("/") + 1);
+  const dot = base.indexOf(".");
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  return stem.replace(TEST_SUFFIX, "");
+}
+
+function isTestPath(filePath: string): boolean {
+  const base = filePath.slice(filePath.lastIndexOf("/") + 1);
+  return (
+    /[._-](test|spec)\.[^/]+$/.test(base) ||
+    filePath
+      .split("/")
+      .some((seg) => seg === "test" || seg === "tests" || seg === "__tests__")
+  );
+}
+
+// The module a changed file belongs to: its directory without layout
+// segments, cut to the first MODULE_DEPTH segments.
+export function moduleKey(filePath: string): string {
+  return filePath
+    .split("/")
+    .slice(0, -1)
+    .filter((seg) => !LAYOUT_DIRS.has(seg))
+    .slice(0, MODULE_DEPTH)
+    .join("/");
+}
+
+interface PatchRecord {
+  index: number;
+  path: string | undefined;
+  record: string;
+  lines: number;
+}
+
+function fits(
+  group: DiffLineGroup,
+  lines: number,
+  files: number,
+  budget: HunterBatchBudget,
+): boolean {
+  return (
+    (budget.maxLines === undefined ||
+      group.changedLines + lines <= budget.maxLines) &&
+    (budget.maxFiles === undefined ||
+      group.paths.length + files <= budget.maxFiles)
+  );
+}
+
+// Segments a patch for per-group hunters, keeping each module together
+// (S3 of odd/tasks/segmented-hunter.md). WHY: a cut in diff order separates a
+// change from the code that calls it, and a hunter judges a change by its
+// neighbours. Files are grouped by moduleKey, a test file joins the module of
+// a changed source file with the same stem, modules are visited in key order
+// so sibling modules land together, and they are packed while the group stays
+// within both budgets. A module larger than a budget is split in diff order;
+// a file larger than the budget stands alone. Every record lands in exactly
+// one group, and within a group records keep their diff order.
+export function groupDiffByModule(
   patch: string,
-  maxLines: number,
+  budget: HunterBatchBudget,
 ): DiffLineGroup[] {
-  const groups: DiffLineGroup[] = [];
-  let current: DiffLineGroup = { paths: [], patch: "", changedLines: 0 };
-  for (const record of splitDiffRecords(patch)) {
-    const recordPath = record.startsWith("diff --git ")
-      ? diffRecordPath(record)
-      : undefined;
-    const lines = recordChangedLines(record);
-    if (current.paths.length > 0 && current.changedLines + lines > maxLines) {
-      groups.push(current);
-      current = { paths: [], patch: "", changedLines: 0 };
+  const records: PatchRecord[] = splitDiffRecords(patch).map(
+    (record, index) => ({
+      index,
+      path: record.startsWith("diff --git ")
+        ? diffRecordPath(record)
+        : undefined,
+      record,
+      lines: recordChangedLines(record),
+    }),
+  );
+  const sourceKeyByStem = new Map<string, string>();
+  for (const r of records) {
+    if (r.path === undefined || isTestPath(r.path)) continue;
+    const stem = fileStem(r.path);
+    if (!sourceKeyByStem.has(stem))
+      sourceKeyByStem.set(stem, moduleKey(r.path));
+  }
+  const modules = new Map<string, PatchRecord[]>();
+  for (const r of records) {
+    const key =
+      r.path === undefined
+        ? ""
+        : isTestPath(r.path)
+          ? (sourceKeyByStem.get(fileStem(r.path)) ?? moduleKey(r.path))
+          : moduleKey(r.path);
+    modules.set(key, [...(modules.get(key) ?? []), r]);
+  }
+  const packed: PatchRecord[][] = [];
+  let current: PatchRecord[] = [];
+  let open: DiffLineGroup = { paths: [], patch: "", changedLines: 0 };
+  const close = () => {
+    if (current.length > 0) packed.push(current);
+    current = [];
+    open = { paths: [], patch: "", changedLines: 0 };
+  };
+  const add = (r: PatchRecord) => {
+    current.push(r);
+    open.changedLines += r.lines;
+    if (r.path !== undefined) open.paths.push(r.path);
+  };
+  const keys = [...modules.keys()].sort();
+  for (const key of keys) {
+    const members = modules.get(key) ?? [];
+    const lines = members.reduce((sum, r) => sum + r.lines, 0);
+    const files = members.filter((r) => r.path !== undefined).length;
+    if (fits(open, lines, files, budget)) {
+      for (const r of members) add(r);
+      continue;
     }
-    current.patch += record;
-    current.changedLines += lines;
-    if (recordPath !== undefined) current.paths.push(recordPath);
-    if (current.changedLines > maxLines) {
-      groups.push(current);
-      current = { paths: [], patch: "", changedLines: 0 };
+    close();
+    if (fits(open, lines, files, budget)) {
+      for (const r of members) add(r);
+      continue;
+    }
+    // The module alone is over a budget: split it in diff order.
+    for (const r of members) {
+      if (current.length > 0 && !fits(open, r.lines, r.path ? 1 : 0, budget)) {
+        close();
+      }
+      add(r);
     }
   }
-  if (current.patch !== "") groups.push(current);
-  return groups;
+  close();
+  return packed.map((group) => {
+    const ordered = [...group].sort((x, y) => x.index - y.index);
+    return {
+      paths: ordered.flatMap((r) => (r.path === undefined ? [] : [r.path])),
+      patch: ordered.map((r) => r.record).join(""),
+      changedLines: ordered.reduce((sum, r) => sum + r.lines, 0),
+    };
+  });
 }

@@ -10,6 +10,7 @@ import path from "node:path";
 import type { ModelsConfig } from "#model/model-name";
 import type { DraftFinding, HunterDraft } from "#review/drafts";
 import { type PipelineInput, runPipeline } from "#review/pipeline";
+import { groupDiffByModule, moduleKey } from "#review/size-gate";
 import { type ReviewSpec, validateReviewSpec } from "#review/spec";
 import type { StepResult, StepRunner, StepSpec } from "#review/step-runner";
 import type { SessionUsage } from "../../src/usage";
@@ -101,6 +102,7 @@ function ok(spec: StepSpec, output: HunterDraft, tokens: number): StepResult {
 async function run(options: {
   changes: FileChange[];
   batchLines?: number;
+  batchFiles?: number;
   hunters?: string[];
   models?: ModelsConfig;
   answers?: Record<string, Answer>;
@@ -133,6 +135,9 @@ async function run(options: {
     ...(options.batchLines === undefined
       ? {}
       : { hunterBatchLines: options.batchLines }),
+    ...(options.batchFiles === undefined
+      ? {}
+      : { hunterBatchFiles: options.batchFiles }),
   };
   const input: PipelineInput = {
     pr: 7,
@@ -438,5 +443,127 @@ describe("hunterBatchLines in the review spec", () => {
         hunterBatchLines: 1000,
       }),
     ).toThrow("hunterBatchLines");
+  });
+});
+
+describe("groupDiffByModule (odd/tasks/segmented-hunter.md S3)", () => {
+  const paths = (groups: { paths: string[] }[]) => groups.map((g) => g.paths);
+
+  test("moduleKey drops layout directories and keeps three segments", () => {
+    expect(moduleKey("src/review/pipeline.ts")).toBe("review");
+    expect(moduleKey("test/review/pipeline.test.ts")).toBe("review");
+    expect(moduleKey("apps/api/src/runs/estimate.ts")).toBe("apps/api/runs");
+    expect(moduleKey("apps/api/src/runs/deep/x.ts")).toBe("apps/api/runs");
+    expect(moduleKey("README.md")).toBe("");
+  });
+
+  test("a module stays together across src and test, and siblings pack in key order", () => {
+    const patch = patchOf([
+      { path: "src/review/pipeline.ts", added: 10 },
+      { path: "src/ci/report.ts", added: 10 },
+      { path: "test/review/pipeline.test.ts", added: 10 },
+      { path: "src/review/dedupe.ts", added: 10 },
+      { path: "test/ci/report.test.ts", added: 10 },
+    ]);
+    const groups = groupDiffByModule(patch, { maxFiles: 3 });
+    expect(paths(groups)).toEqual([
+      ["src/ci/report.ts", "test/ci/report.test.ts"],
+      [
+        "src/review/pipeline.ts",
+        "test/review/pipeline.test.ts",
+        "src/review/dedupe.ts",
+      ],
+    ]);
+  });
+
+  test("a test file joins the module of a changed source with the same stem", () => {
+    const patch = patchOf([
+      { path: "apps/web/components/button.tsx", added: 5 },
+      { path: "e2e/button.spec.ts", added: 5 },
+      { path: "apps/api/runs/estimate.ts", added: 5 },
+    ]);
+    const groups = groupDiffByModule(patch, { maxFiles: 2 });
+    expect(paths(groups)).toEqual([
+      ["apps/api/runs/estimate.ts"],
+      ["apps/web/components/button.tsx", "e2e/button.spec.ts"],
+    ]);
+  });
+
+  test("a module over a budget splits in diff order; a file over it stands alone", () => {
+    const patch = patchOf([
+      { path: "src/a.ts", added: 400 },
+      { path: "src/b.ts", added: 500 },
+      { path: "src/c.ts", added: 300 },
+      { path: "src/d.ts", added: 1500 },
+    ]);
+    expect(paths(groupDiffByModule(patch, { maxLines: 1000 }))).toEqual([
+      ["src/a.ts", "src/b.ts"],
+      ["src/c.ts"],
+      ["src/d.ts"],
+    ]);
+  });
+
+  test("every record lands in exactly one group, in diff order within it", () => {
+    const changes: FileChange[] = [
+      { path: "pkg/z/one.ts", added: 3 },
+      { path: "pkg/a/two.ts", added: 4 },
+      { path: "pkg/z/three.ts", added: 5 },
+      { path: "pkg/m/four.ts", added: 6 },
+    ];
+    const groups = groupDiffByModule(patchOf(changes), {
+      maxLines: 9,
+      maxFiles: 2,
+    });
+    const all = groups.flatMap((g) => g.paths).sort();
+    expect(all).toEqual(changes.map((c) => c.path).sort());
+    for (const g of groups) {
+      expect(g.patch).toBe(
+        patchOf(changes.filter((c) => g.paths.includes(c.path))),
+      );
+      expect(g.paths.length).toBeLessThanOrEqual(2);
+    }
+  });
+});
+
+describe("CRYSK_HUNTER_BATCH_FILES", () => {
+  const MANY: FileChange[] = [
+    { path: "src/review/a.ts", added: 2 },
+    { path: "src/review/b.ts", added: 2 },
+    { path: "src/ci/c.ts", added: 2 },
+    { path: "src/ci/d.ts", added: 2 },
+  ];
+
+  test("fires on many small files with no line budget and records max_files", async () => {
+    const fired = await run({ changes: MANY, batchFiles: 2 });
+    expect(hunterSpecs(fired.specs).map((s) => s.name)).toEqual([
+      "hunter-reliability-b1",
+      "hunter-reliability-b2",
+    ]);
+    expect(fired.pipeline.hunter_batches).toEqual({
+      max_files: 2,
+      groups: [
+        ["src/ci/c.ts", "src/ci/d.ts"],
+        ["src/review/a.ts", "src/review/b.ts"],
+      ],
+    });
+  });
+
+  test("a diff within the file budget runs today's single step", async () => {
+    const same = await run({ changes: MANY, batchFiles: 4 });
+    expect(hunterSpecs(same.specs).map((s) => s.name)).toEqual([
+      "hunter-reliability",
+    ]);
+    expect(same.pipeline).not.toHaveProperty("hunter_batches");
+  });
+
+  test("the review spec refuses a negative or fractional value", () => {
+    for (const bad of [-1, 1.5]) {
+      expect(() =>
+        validateReviewSpec({
+          agents: [{ key: "general", file: "g.md", role: "hunter" }],
+          hunterBatchFiles: bad,
+        }),
+      ).toThrow("hunterBatchFiles");
+    }
   });
 });
