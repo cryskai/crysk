@@ -2319,22 +2319,24 @@ function parseExtraHunters(read: BrandEnvValue | undefined): AgentSpec[] {
 export function localReviewSpec(
   env: Record<string, string | undefined> = process.env,
 ): ReviewSpec {
-  // CRYSK_HUNTER_BATCH_LINES (benchmark-only, inert when unset, empty or 0):
-  // see ReviewSpec.hunterBatchLines. The key is added only when it would act,
-  // so an unset knob leaves the spec byte-identical.
+  // CRYSK_HUNTER_BATCH_LINES / CRYSK_HUNTER_BATCH_FILES: the segment budgets
+  // (ReviewSpec.hunterBatchLines/Files). Unset or empty takes the default,
+  // 0 turns that budget off. WHY 10 files / 800 lines: on 15 large PRs the
+  // re-found applied findings were 13 unsegmented, 15 at 20 files, 21 at 10,
+  // 20 at 5 (odd/tasks/segmented-hunter.md L8): recall stops rising at 10.
   const batchLines = withUsageClass(
     { kind: "config-parse", source: "extra-hunters" },
-    () => parseHunterBatchLines(readBrandEnv(env, "HUNTER_BATCH_LINES")),
+    () =>
+      parseHunterBatchLines(readBrandEnv(env, "HUNTER_BATCH_LINES")) ??
+      DEFAULT_HUNTER_BATCH_LINES,
   );
-  // CRYSK_HUNTER_BATCH_FILES: the same rule, counted in changed files
-  // (ReviewSpec.hunterBatchFiles).
   const batchFiles = withUsageClass(
     { kind: "config-parse", source: "extra-hunters" },
     () =>
       parseHunterBatchLines(
         readBrandEnv(env, "HUNTER_BATCH_FILES"),
         "changed files per hunter batch",
-      ),
+      ) ?? DEFAULT_HUNTER_BATCH_FILES,
   );
   return {
     agents: [
@@ -2353,13 +2355,17 @@ export function localReviewSpec(
 
 // Strict like parseExtraHunters: a value that is not a plain non-negative
 // integer fails loud rather than silently running unbatched.
+export const DEFAULT_HUNTER_BATCH_FILES = 10;
+export const DEFAULT_HUNTER_BATCH_LINES = 800;
+
+// Undefined when unset or empty, so the caller applies its default.
 function parseHunterBatchLines(
   read: BrandEnvValue | undefined,
   unit = "changed lines per hunter batch",
-): number {
-  if (read === undefined) return 0;
+): number | undefined {
+  if (read === undefined) return undefined;
   const trimmed = read.value.trim();
-  if (trimmed === "") return 0;
+  if (trimmed === "") return undefined;
   if (!/^\d+$/.test(trimmed)) {
     throw new CliUsageError(
       `${read.name} must be a non-negative integer (${unit}), got: ${JSON.stringify(read.value)}`,

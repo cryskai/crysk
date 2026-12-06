@@ -1091,6 +1091,8 @@ describe("localReviewSpec", () => {
         { key: "general", file: "deep-review-general.md", role: "hunter" },
         { key: "refuter", file: "review-refuter.md", role: "refuter" },
       ],
+      hunterBatchLines: 800,
+      hunterBatchFiles: 10,
     });
   });
 
@@ -1134,12 +1136,30 @@ describe("localReviewSpec", () => {
     expect(() => validateReviewSpec(spec)).not.toThrow();
   });
 
-  test("CRYSK_HUNTER_BATCH_LINES unset, empty or 0 leaves the spec byte-identical", () => {
-    const today = localReviewSpec({});
-    expect(today).not.toHaveProperty("hunterBatchLines");
-    expect(localReviewSpec({ CRYSK_HUNTER_BATCH_LINES: "" })).toEqual(today);
-    expect(localReviewSpec({ CRYSK_HUNTER_BATCH_LINES: "0" })).toEqual(today);
-    expect(localReviewSpec({ CRYSK_HUNTER_BATCH_LINES: " 0 " })).toEqual(today);
+  test("unset or empty, a review segments at 10 files / 800 lines by default", () => {
+    const spec = localReviewSpec({});
+    expect(spec.hunterBatchFiles).toBe(10);
+    expect(spec.hunterBatchLines).toBe(800);
+    expect(
+      localReviewSpec({
+        CRYSK_HUNTER_BATCH_LINES: "",
+        CRYSK_HUNTER_BATCH_FILES: " ",
+      }),
+    ).toEqual(spec);
+    expect(() => validateReviewSpec(spec)).not.toThrow();
+  });
+
+  test("0 turns one budget off; both 0 run the single unsegmented hunter", () => {
+    const linesOff = localReviewSpec({ CRYSK_HUNTER_BATCH_LINES: " 0 " });
+    expect(linesOff).not.toHaveProperty("hunterBatchLines");
+    expect(linesOff.hunterBatchFiles).toBe(10);
+    const off = localReviewSpec({
+      CRYSK_HUNTER_BATCH_LINES: "0",
+      CRYSK_HUNTER_BATCH_FILES: "0",
+    });
+    expect(off).not.toHaveProperty("hunterBatchLines");
+    expect(off).not.toHaveProperty("hunterBatchFiles");
+    expect(off.agents).toEqual(localReviewSpec({}).agents);
   });
 
   test("CRYSK_HUNTER_BATCH_LINES=1000 sets hunterBatchLines and keeps the agents", () => {
@@ -1149,10 +1169,8 @@ describe("localReviewSpec", () => {
     expect(() => validateReviewSpec(spec)).not.toThrow();
   });
 
-  test("CRYSK_HUNTER_BATCH_FILES sets hunterBatchFiles; unset or 0 leaves the spec byte-identical", () => {
+  test("CRYSK_HUNTER_BATCH_FILES sets hunterBatchFiles", () => {
     const today = localReviewSpec({});
-    expect(today).not.toHaveProperty("hunterBatchFiles");
-    expect(localReviewSpec({ CRYSK_HUNTER_BATCH_FILES: "0" })).toEqual(today);
     const spec = localReviewSpec({ CRYSK_HUNTER_BATCH_FILES: " 8 " });
     expect(spec.hunterBatchFiles).toBe(8);
     expect(spec.agents).toEqual(today.agents);
