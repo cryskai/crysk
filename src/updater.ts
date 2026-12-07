@@ -55,7 +55,7 @@ export function detectInstallMethod(
 ): InstallMethod {
   const home = options.home ?? os.homedir();
   const execPath = options.execPath ?? process.execPath;
-  const version = options.version ?? "0.14.0";
+  const version = options.version ?? "0.13.3";
   const exists = options.exists ?? existsSync;
 
   const isSource =
