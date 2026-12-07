@@ -148,6 +148,7 @@ const MIGRATED_DOMAINS: MigratedDomain[] = [
     files: [
       "boundary",
       "consolidate",
+      "credential-fallback",
       "dedupe",
       "drafts",
       "exit-code",
@@ -176,6 +177,7 @@ const MIGRATED_DOMAINS: MigratedDomain[] = [
       "ci-admission-gate",
       "ci-publish",
       "discovery",
+      "fallback-permit",
       "finding-state-record",
       "gate-record",
       "inline",

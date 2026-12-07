@@ -35,6 +35,7 @@ import {
   settleCiGateSkip,
   settleClaudeCredentialRefusal,
 } from "#pr/admission";
+import { claudeFallbackPermit } from "#pr/fallback-permit";
 import { ghRepoWebUrl } from "#pr/pr";
 import {
   type CiMode,
@@ -57,6 +58,7 @@ import { isBundledAgentsDir } from "#review/route-preflight";
 import {
   enforceCapabilityGate,
   type LoadedRunConfig,
+  type RunCredentialFallback,
   resolvePipelineRoute,
   routingConfigured,
 } from "#review/run";
@@ -87,6 +89,12 @@ export type PrPlanAndConfirmResult =
       runnerAuthority: RunnerAuthorityResolution;
       maxVerificationSteps: number;
       statusTargetUrl: string | undefined;
+      // The Claude credential the run may move to when its own runs out of
+      // quota, when the permit allows it (fallback-permit.ts).
+      credentialFallback?: RunCredentialFallback;
+      // Why a listed and present fallback is not permitted for this run, for
+      // the failure's text when the chosen credential then runs out.
+      credentialFallbackRefused?: string;
     };
 
 // The pending's target_url (SB3 follow-up): in GitHub Actions it is this run's attempt, so the
@@ -134,6 +142,8 @@ export async function resolvePrPlanAndConfirm(params: {
   // Which model roles bill an API key (resolvePrPromptSetAndBudget), resolved
   // once beside the billing mode.
   ciRoleBilling: ModelRoleBilling | undefined;
+  // The same over the fallback credential's env, for its permit.
+  ciFallbackRoleBilling?: ModelRoleBilling;
   // S5: the run's Claude credential, chosen once at run start (reviewPr).
   claudeRun: RunClaudeCredential;
   ciAdmissionLedger: CiAdmissionLedgerState | null;
@@ -333,6 +343,7 @@ export async function resolvePrPlanAndConfirm(params: {
     pendingLanded,
   );
 
+  const fallback = resolveCredentialFallback(params);
   return {
     exitCode: undefined,
     postEnabled,
@@ -341,5 +352,37 @@ export async function resolvePrPlanAndConfirm(params: {
     runnerAuthority,
     maxVerificationSteps,
     statusTargetUrl,
+    ...fallback,
   };
+}
+
+// The run's credential fallback, or why it is refused (fallback-permit.ts).
+// Neither when the run has no listed and present fallback credential.
+function resolveCredentialFallback(params: {
+  claudeRun: RunClaudeCredential;
+  isCi: boolean;
+  options: CliOptions;
+  sizeGate: SizeGateVerdict;
+  config: LoadedRunConfig["config"];
+  ciFallbackRoleBilling?: ModelRoleBilling;
+}): {
+  credentialFallback?: RunCredentialFallback;
+  credentialFallbackRefused?: string;
+} {
+  const credential = params.claudeRun.fallback;
+  const from = params.claudeRun.kind;
+  if (credential === undefined || from === undefined) return {};
+  const permit = claudeFallbackPermit({
+    to: credential.kind,
+    isCi: params.isCi,
+    force: params.options.force === true,
+    effectiveLines: params.sizeGate.effectiveLines,
+    effectiveFiles: params.sizeGate.effectiveFiles,
+    flags: params.options,
+    config: params.config,
+    limits: readPlatformLimits(process.env),
+    roleBilling: params.ciFallbackRoleBilling,
+  });
+  if (!permit.permitted) return { credentialFallbackRefused: permit.reason };
+  return { credentialFallback: { from, credential } };
 }

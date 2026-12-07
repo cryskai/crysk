@@ -26,7 +26,7 @@ import {
   writeCliRecord,
 } from "#ci/cli-record";
 import { planCiExcludedSkip, planCiSizeSkip } from "#ci/gates";
-import { withCiWorkflowGroup } from "#ci/reporter";
+import { formatWorkflowCommand, withCiWorkflowGroup } from "#ci/reporter";
 import { RECHECK_COMMAND, REVIEW_COMMAND } from "#ci/trigger";
 import { pipelineConfigInput } from "#config/config";
 import {
@@ -86,6 +86,11 @@ import {
 } from "#pr/target";
 import { finalizePrReviewRun, settleCommitStatusAndLedger } from "#pr/teardown";
 import { setupPrWorktree } from "#pr/worktree-setup";
+import {
+  type CredentialFallbackRecord,
+  type CredentialFallbackRunner,
+  credentialSwitchLine,
+} from "#review/credential-fallback";
 import {
   type HunterFailure,
   type PipelineResult,
@@ -406,6 +411,7 @@ export async function reviewPr(
   const {
     ciBillingMode,
     ciRoleBilling,
+    ciFallbackRoleBilling,
     ciSizeLimits,
     agents,
     spec,
@@ -785,6 +791,7 @@ export async function reviewPr(
       statusContext,
       ciBillingMode,
       ciRoleBilling,
+      ...(ciFallbackRoleBilling === undefined ? {} : { ciFallbackRoleBilling }),
       claudeRun,
       ciAdmissionLedger,
       skipDiscovery,
@@ -799,9 +806,12 @@ export async function reviewPr(
       runnerAuthority,
       maxVerificationSteps,
       statusTargetUrl,
+      credentialFallback,
     } = planResult;
 
     let result: PipelineResult | undefined;
+    // What ran on the fallback credential, for the platform report.
+    let credentialFallbackRecord: CredentialFallbackRecord | undefined;
     let posted: InlinePostOutcome | null = null;
     // S4: written by publishRunOutcome's onBlockingCount sink, read by the
     // commit-status finally. Null until the findings doc exists.
@@ -854,6 +864,7 @@ export async function reviewPr(
         // reads the same signal.
         const ceilingController = new AbortController();
         let productionRuntime: ProductionRuntime | undefined;
+        let fallbackRunner: CredentialFallbackRunner | undefined;
         started = performance.now();
         const progress = startProgressRenderer(
           started,
@@ -871,8 +882,32 @@ export async function reviewPr(
             ceilingController,
             onProgress: progress.onProgress,
             maxConcurrentSteps: resolveMaxConcurrentSteps(config),
+            ...(credentialFallback === undefined
+              ? {}
+              : {
+                  credentialFallback: {
+                    ...credentialFallback,
+                    onSwitch: (info) => {
+                      const line = credentialSwitchLine(info);
+                      log(
+                        isCi
+                          ? formatWorkflowCommand("warning", line)
+                          : `warning: ${line}`,
+                      );
+                    },
+                    onBuildError: (error) => {
+                      const line = `the Claude credential fallback could not start: ${error instanceof Error ? error.message : String(error)}`;
+                      log(
+                        isCi
+                          ? formatWorkflowCommand("warning", line)
+                          : `warning: ${line}`,
+                      );
+                    },
+                  },
+                }),
           });
           productionRuntime = prepared.productionRuntime;
+          fallbackRunner = prepared.credentialFallback;
           // registerActiveRun rides INSIDE this try, not before it: the
           // renderer is already ticking by now, and a throw here used to
           // leak its 250ms interval — which keeps the event loop alive and
@@ -962,6 +997,10 @@ export async function reviewPr(
           await unregisterActiveRun(process.pid);
           if (productionRuntime !== undefined) {
             await productionRuntime.dispose();
+          }
+          if (fallbackRunner !== undefined) {
+            credentialFallbackRecord = fallbackRunner.record();
+            await fallbackRunner.dispose();
           }
         }
       });

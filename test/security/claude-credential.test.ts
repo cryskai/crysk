@@ -558,3 +558,69 @@ describe("the machine's Claude login", () => {
     expect(claudeCredentialRefusal(selection, true)).toBeDefined();
   });
 });
+
+// odd/tasks/claude-credential-fallback.md S1, S2, S5, S8: the run keeps the next
+// listed and present credential as its fallback, in an env of its own.
+describe("the fallback credential", () => {
+  const BOTH = {
+    CRYSK_CLAUDE_OAUTH_TOKEN: "sk-ant-oat-sub",
+    CRYSK_CLAUDE_API_KEY: "sk-ant-api-key",
+  };
+
+  test("the default order falls back from the subscription to the key, each env holding one credential", () => {
+    const run = resolveRunClaudeCredential({ env: BOTH, loginPresent: false });
+    expect(run.kind).toBe("subscription");
+    expect(run.fallback?.kind).toBe("api_key");
+    expect(run.fallback?.source).toBe("CRYSK_CLAUDE_API_KEY");
+    // The primary child never sees the key, the fallback child never the token.
+    expect(run.env.CLAUDE_CODE_OAUTH_TOKEN).toBe("sk-ant-oat-sub");
+    expect(run.env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(run.env.CRYSK_CLAUDE_API_KEY).toBeUndefined();
+    expect(run.fallback?.env.ANTHROPIC_API_KEY).toBe("sk-ant-api-key");
+    expect(run.fallback?.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(run.fallback?.env.CRYSK_CLAUDE_OAUTH_TOKEN).toBeUndefined();
+  });
+
+  test("symmetric: [api_key, subscription] falls back to the subscription", () => {
+    const run = resolveRunClaudeCredential({
+      credentials: { claude: ["api_key", "subscription"] },
+      env: BOTH,
+      loginPresent: false,
+    });
+    expect(run.kind).toBe("api_key");
+    expect(run.fallback?.kind).toBe("subscription");
+    expect(run.fallback?.env.CLAUDE_CODE_OAUTH_TOKEN).toBe("sk-ant-oat-sub");
+    expect(run.fallback?.env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  test("an unlisted credential is never a fallback", () => {
+    const run = resolveRunClaudeCredential({
+      credentials: { claude: ["subscription"] },
+      env: BOTH,
+      loginPresent: false,
+    });
+    expect(run.kind).toBe("subscription");
+    expect(run.fallback).toBeUndefined();
+  });
+
+  test("a listed credential that is not set is no fallback", () => {
+    const run = resolveRunClaudeCredential({
+      env: { CRYSK_CLAUDE_OAUTH_TOKEN: "sk-ant-oat-sub" },
+      loginPresent: false,
+    });
+    expect(run.fallback).toBeUndefined();
+  });
+
+  test("a machine login is a fallback with no token in its env", () => {
+    const run = resolveRunClaudeCredential({
+      credentials: { claude: ["api_key", "subscription"] },
+      env: { ANTHROPIC_API_KEY: "sk-ant-api-key" },
+      loginPresent: true,
+    });
+    expect(run.kind).toBe("api_key");
+    expect(run.fallback?.kind).toBe("subscription");
+    expect(run.fallback?.source).toBe("login");
+    expect(run.fallback?.env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(run.fallback?.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+  });
+});
