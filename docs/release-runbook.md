@@ -255,7 +255,7 @@ So the move keeps a repository at the old name. Each step is run by the maintain
    (`git remote set-url origin https://github.com/cryskai/crysk.git`).
 3. **Mirroring ended with v0.13.0** (2026-12-01). Until then every final release was copied to the mirror
    (its `main`, `vX.Y.Z`, the moved `v0` and the GitHub Release), so binaries from before the move, the old
-   install URL and `uses: juanmaagd/pr-hero@v0` kept upgrading. From v0.14.0 on nothing is copied: those
+   install URL and `uses: juanmaagd/pr-hero@v0` kept upgrading. After v0.13.0 nothing is copied: those
    installs stay on v0.13.0. A binary that upgraded to v0.13.0 reads later upgrades from `cryskai/crysk`.
 4. Archive the mirror once the version that drops the legacy names ships; an archived repository keeps serving
    its tags.
