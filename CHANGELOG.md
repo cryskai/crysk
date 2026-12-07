@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-07
+
 ### Changed
 
 - **A review moves to your other Claude credential when the first runs out of quota.** With both a subscription and an API key listed in `credentials.claude` (the default order lists both), a step that fails because the subscription reached its usage limit runs again on the key, and the rest of the review runs on the key too. The order also works the other way: `["api_key", "subscription"]` moves to the subscription when the key has no credit left. **This is a billing change** for anyone holding both secrets: a review that used to stop at the subscription's limit now finishes on the key, billed per token. In CI it moves to the key only when the pull request is within the size limits (`4000` lines and `50` files unless set) and the Crysk platform's dollar limits that a review started on the key would have had; a `/crysk review` comment clears them as it clears them for the review itself. A rejected key or token never moves it, an unlisted credential is never used, and `["subscription"]` turns the move off. A `::warning::` names the step that moved, and the run report sends the new `credential_fallback` field, so a review that finished on the key does not pause the repository's automatic reviews. When a role lists several Claude models, a spent quota now skips the other Claude models instead of trying each one on the same exhausted account. See [When the credential runs out](docs/configuration.md#when-the-credential-runs-out).
@@ -1422,7 +1424,8 @@ above). `0.1.0` below was originally published as `v1.0.0`._
 - **Spend & Size Safety Gates**: Automated budget guards (`max-changed-lines`, `max-changed-files`, `budget-usd`) skipping oversized or cost-prohibitive PRs cleanly with explicit skip status annotations.
 - **CI Automated Scaffolding**: `pr-hero setup --ci` and `pr-hero ci init` commands generating byte-accurate `.github/workflows/pr-hero.yml` configurations, complemented by the `pr-hero-ci-setup` agent skill.
 
-[Unreleased]: https://github.com/cryskai/crysk/compare/v0.13.2...HEAD
+[Unreleased]: https://github.com/cryskai/crysk/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/cryskai/crysk/compare/v0.13.2...v0.14.0
 [0.13.2]: https://github.com/cryskai/crysk/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/cryskai/crysk/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/cryskai/crysk/compare/v0.12.0...v0.13.0
