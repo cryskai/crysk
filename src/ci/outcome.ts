@@ -233,6 +233,55 @@ export const RESOLVE_THREADS_FILE = "resolve-threads.json";
 // The platform's own bound on `resolve_threads`.
 export const MAX_RESOLVE_THREADS = 100;
 
+// The Claude credential fallback (odd/tasks/claude-credential-fallback.md S7): the run moved
+// from a credential out of quota to the next listed one. Written by recordCredentialFallback
+// (src/ci/cli-record.ts); the platform report sends it as `credential_fallback`. Names of
+// secrets only, never a value. Absent when the run never switched.
+export const CREDENTIAL_FALLBACK_FILE = "credential-fallback.json";
+const MAX_FALLBACK_STEPS = 100;
+const CLAUDE_SECRET_OF_KIND = {
+  subscription: "CRYSK_CLAUDE_OAUTH_TOKEN",
+  api_key: "CRYSK_CLAUDE_API_KEY",
+} as const;
+const STEP_NAME = /^[A-Za-z0-9._-]{1,120}$/;
+
+export interface CredentialFallbackReport {
+  readonly from: string;
+  readonly to: string;
+  readonly cause: "quota_exhausted";
+  readonly steps: string[];
+}
+
+// The report's shape from any value (the file the CLI wrote, or a record in memory), or
+// undefined when it is not one: a body the platform refuses would cost the whole run report.
+// `from` and `to` are credential kinds on the way in and secret names on the way out.
+export function credentialFallbackReportOf(
+  value: unknown,
+): CredentialFallbackReport | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  const secret = (kind: unknown): string | undefined =>
+    kind === "subscription" || kind === "api_key"
+      ? CLAUDE_SECRET_OF_KIND[kind]
+      : undefined;
+  const from = secret(record.from);
+  const to = secret(record.to);
+  if (from === undefined || to === undefined || from === to) return undefined;
+  if (record.cause !== "quota_exhausted" || !Array.isArray(record.steps)) {
+    return undefined;
+  }
+  const steps = [
+    ...new Set(
+      record.steps.filter(
+        (step): step is string =>
+          typeof step === "string" && STEP_NAME.test(step),
+      ),
+    ),
+  ].slice(0, MAX_FALLBACK_STEPS);
+  if (steps.length === 0) return undefined;
+  return { from, to, cause: "quota_exhausted", steps };
+}
+
 // The ids the contract accepts, from any value: positive safe integers only, each once, in
 // first-seen order, at most MAX_RESOLVE_THREADS. Anything else is dropped, never the list:
 // a body the platform refuses would cost the whole run report.
@@ -1938,17 +1987,18 @@ export const ERROR_CATALOG: Readonly<Record<ErrorCode, CatalogEntry>> = {
       },
       // The credit balance or spend limit of the account behind ANTHROPIC_API_KEY (the
       // credential this run chose from credentials.claude, S5). Waiting does not help:
-      // the fix is to top up, or to move the run to the subscription through that order.
+      // the fix is to top up, or to list a subscription after the key, which a run moves
+      // to when the key runs out (credential-fallback.ts).
       api_key: {
         what: "{detail}: the Anthropic account behind the API key has no credit left or reached its spend limit",
         why: "the provider refuses every request until the account has credit again, so a retry would fail the same way",
         fixes: [
-          "Add credit to the Anthropic account behind the API key (Claude Console → Plans & Billing), or run on the subscription: set CRYSK_CLAUDE_OAUTH_TOKEN and put subscription first in `credentials.claude` (the default order).",
+          "Add credit to the Anthropic account behind the API key (Claude Console → Plans & Billing), or set CRYSK_CLAUDE_OAUTH_TOKEN and list subscription in `credentials.claude`: a run then moves to the subscription when the key runs out.",
           "Then ask for a new review:",
           REVIEW_AGAIN,
         ],
         annotationFix:
-          "add credit to the Anthropic account behind the API key (Claude Console → Plans & Billing), or set CRYSK_CLAUDE_OAUTH_TOKEN and put subscription first in `credentials.claude` (the default order)",
+          "add credit to the Anthropic account behind the API key (Claude Console → Plans & Billing), or set CRYSK_CLAUDE_OAUTH_TOKEN and list subscription in `credentials.claude` so a run moves to it when the key runs out",
       },
       // The Claude subscription behind CLAUDE_CODE_OAUTH_TOKEN reached a usage window. The
       // provider's own sentence carries the reset time, so the what quotes it.
@@ -1958,11 +2008,11 @@ export const ERROR_CATALOG: Readonly<Record<ErrorCode, CatalogEntry>> = {
         fixes: [
           "Re-run after the limit resets (the reset time is in the sentence above):",
           REVIEW_AGAIN,
-          "Or bill per token: set CRYSK_CLAUDE_API_KEY and put api_key first in `credentials.claude` (the default order uses the subscription while it is set):",
+          "Or set an API key: with api_key listed in `credentials.claude` (the default order lists it), a run moves to the key when the subscription runs out, billed per token and only within the size and dollar limits of a review billed per token:",
           "$ gh secret set CRYSK_CLAUDE_API_KEY",
         ],
         annotationFix:
-          "re-run after the limit resets, or set CRYSK_CLAUDE_API_KEY and put api_key first in `credentials.claude` to bill per token",
+          "re-run after the limit resets, or set CRYSK_CLAUDE_API_KEY (listed in `credentials.claude`) so a run moves to it when the subscription runs out, billed per token",
       },
       // S7: the OpenCode secret every failed hunter ran on. The OpenCode transport reports
       // no provider words, so these sentences name the secret instead of quoting them.

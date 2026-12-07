@@ -160,7 +160,7 @@ export interface StepResult {
 export interface ModelAttempt {
   route: ResolvedModelRoute;
   // `skipped`: never reached its provider. Either an earlier model on the
-  // same credential was refused its login (cause `auth_invalid`), or it was
+  // same credential could not serve another request (its cause below), or it was
   // stopped before any request: its spend bucket was fenced, or it failed
   // before its first attempt (no cause).
   status: "ok" | "failed" | "skipped";
@@ -170,8 +170,10 @@ export interface ModelAttempt {
   // entry in `fallbackEfforts`), skipped models included. Optional only so a
   // runner that predates it still type-checks; runWithFallback always sets it.
   effort?: Effort;
-  // Why it failed, or `auth_invalid` for a model skipped after a refused
-  // login. Absent on `ok`, and on a model skipped for any other reason.
+  // Why it failed, or, for a model skipped because an earlier model's
+  // credential could not serve another request, that model's cause
+  // (`auth_invalid`, or `quota_exhausted` on Claude). Absent on `ok`, and on a
+  // model skipped for any other reason.
   cause?: FailureCause;
   usageV2?: NormalizedUsage;
 }

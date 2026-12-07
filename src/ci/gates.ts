@@ -399,7 +399,8 @@ export type CiBillingMode = "subscription" | "metered";
 // present, once at run start (security/claude-credential.ts). The env this function
 // receives is that run's env, which holds the chosen Claude credential and no other,
 // so `metered` here means the run uses the API key, and a repo holding both secrets
-// with the default order runs on the subscription with no ceiling. A caller that
+// with the default order runs on the subscription with no ceiling. Its move to the key
+// when the subscription runs out is gated by fallback-permit.ts on the metered limits. A caller that
 // passes the raw process env instead gets the old presence answer.
 //
 // Trimming is load-bearing. An empty value never needed it: `""` is already

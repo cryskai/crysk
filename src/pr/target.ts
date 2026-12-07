@@ -151,6 +151,10 @@ export interface ResolvedPrPromptSet {
   // comparison of a mixed setup (S17). Undefined when the routes could not be
   // resolved here: the gate then compares the whole estimate.
   ciRoleBilling: ModelRoleBilling | undefined;
+  // The same map over the fallback credential's env (claudeRun.fallback), for
+  // the fallback permit's dollar check (fallback-permit.ts). Undefined with no
+  // fallback, outside CI, or when the routes could not be resolved.
+  ciFallbackRoleBilling?: ModelRoleBilling;
   ciSizeLimits: CiSizeLimits | undefined;
   agents: AgentsDirResolution;
   spec: ReviewSpec;
@@ -255,6 +259,17 @@ export async function resolvePrPromptSetAndBudget(params: {
     authFilePresent,
     openCodeSecretNames,
   });
+  const fallbackEnv = params.claudeRun?.fallback?.env;
+  const ciFallbackRoleBilling =
+    params.isCi && fallbackEnv !== undefined
+      ? modelRoleBilling({
+          plan: routePlan,
+          agents: spec.agents,
+          claudeEnv: fallbackEnv,
+          authFilePresent,
+          openCodeSecretNames,
+        })
+      : undefined;
   // Resolved ONCE, here: the size limits below and the platform limits gate
   // far below (src/pr/plan.ts's plan/confirm stage) read this same value.
   // The size gate's half of the same route policy (ci/gates.ts,
@@ -294,6 +309,7 @@ export async function resolvePrPromptSetAndBudget(params: {
   return {
     ciBillingMode: billingMode,
     ciRoleBilling,
+    ...(ciFallbackRoleBilling === undefined ? {} : { ciFallbackRoleBilling }),
     ciSizeLimits,
     agents,
     spec,

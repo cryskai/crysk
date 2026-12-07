@@ -10,6 +10,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { FALLBACK_PROFILE } from "#model/profiles";
+import { CredentialFallbackRunner } from "#review/credential-fallback";
 import { GOTCHAS_PLACEHOLDER_MARKER, localReviewSpec } from "#review/preflight";
 import {
   admissionGateFor,
@@ -335,6 +336,41 @@ describe("prepareRunnerForRoute (P2.2)", () => {
     expect(prepared.deps.onProgress).toBe(onProgress);
     expect(prepared.deps.transportRegistry).toBeUndefined();
     expect(prepared.deps.admissionEvidence).toBeUndefined();
+    expect(prepared.credentialFallback).toBeUndefined();
+  });
+
+  test("with a permitted credential fallback, the runner is the fallback wrapper over the same runner", async () => {
+    const prepared = await prepareRunnerForRoute({
+      routePlan: undefined,
+      productionAdmission: undefined,
+      workspaceRoot: "/repo",
+      runnerAuthority: {
+        runnerOptions: {
+          binaryPath: "/usr/local/bin/claude",
+          workspaceRoot: "/repo",
+          executableAllowlist: [],
+        },
+      },
+      ceilingController: new AbortController(),
+      onProgress: () => {},
+      credentialFallback: {
+        from: "subscription",
+        credential: {
+          kind: "api_key",
+          source: "CRYSK_CLAUDE_API_KEY",
+          env: { ANTHROPIC_API_KEY: "sk-ant-api-key" },
+        },
+      },
+    });
+    expect(prepared.credentialFallback).toBeInstanceOf(
+      CredentialFallbackRunner,
+    );
+    expect(prepared.deps.runner).toBe(
+      prepared.credentialFallback as CredentialFallbackRunner,
+    );
+    // Nothing is built until a step runs out of quota.
+    expect(prepared.credentialFallback?.record()).toBeUndefined();
+    await prepared.credentialFallback?.dispose();
   });
 });
 
