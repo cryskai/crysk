@@ -640,6 +640,10 @@ export interface RunCredentialFallback {
   readonly credential: ClaudeFallbackCredential;
   readonly onSwitch?: CredentialFallbackOptions["onSwitch"];
   readonly onBuildError?: CredentialFallbackOptions["onBuildError"];
+  // The permit's reason when it refused the move: the wrapper then only says
+  // why, on the first spent quota, and never builds the fallback.
+  readonly refused?: string;
+  readonly onRefused?: CredentialFallbackOptions["onRefused"];
 }
 
 // The fallback credential's runtime, built the way the run's first one is: the
@@ -794,6 +798,12 @@ export async function prepareRunnerForRoute(params: {
           ...(fallback.onBuildError === undefined
             ? {}
             : { onBuildError: fallback.onBuildError }),
+          ...(fallback.refused === undefined
+            ? {}
+            : { refused: fallback.refused }),
+          ...(fallback.onRefused === undefined
+            ? {}
+            : { onRefused: fallback.onRefused }),
         });
   return {
     productionRuntime,

@@ -591,8 +591,12 @@ describe("decidePublication — the pure table", () => {
         expect(all).toContain("Re-run after");
         expect(all).toContain("gh secret set CRYSK_CLAUDE_API_KEY");
         expect(all).not.toContain("ANTHROPIC_API_KEY");
-        // Setting the key alone changes nothing under the default order (S5).
-        expect(all).toContain("put api_key first in `credentials.claude`");
+        // With the key listed (the default order lists it) a run moves to it
+        // when the subscription runs out (credential fallback S1, S2).
+        expect(all).toContain(
+          "a run moves to the key when the subscription runs out",
+        );
+        expect(all).not.toContain("put api_key first");
         expect(all).toContain("CRYSK_CLAUDE_API_KEY");
         expect(all).not.toContain("raise the quota");
         expect(all).not.toMatch(/[{}]|<(?!\/?sub>)[a-z][a-z-]*>/);

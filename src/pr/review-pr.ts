@@ -22,6 +22,7 @@ import path from "node:path";
 import {
   cliHeadField,
   hunterFailureRecords,
+  recordCredentialFallback,
   recordRunDir,
   writeCliRecord,
 } from "#ci/cli-record";
@@ -87,8 +88,8 @@ import {
 import { finalizePrReviewRun, settleCommitStatusAndLedger } from "#pr/teardown";
 import { setupPrWorktree } from "#pr/worktree-setup";
 import {
-  type CredentialFallbackRecord,
   type CredentialFallbackRunner,
+  credentialRefusedLine,
   credentialSwitchLine,
 } from "#review/credential-fallback";
 import {
@@ -810,8 +811,6 @@ export async function reviewPr(
     } = planResult;
 
     let result: PipelineResult | undefined;
-    // What ran on the fallback credential, for the platform report.
-    let credentialFallbackRecord: CredentialFallbackRecord | undefined;
     let posted: InlinePostOutcome | null = null;
     // S4: written by publishRunOutcome's onBlockingCount sink, read by the
     // commit-status finally. Null until the findings doc exists.
@@ -889,6 +888,14 @@ export async function reviewPr(
                     ...credentialFallback,
                     onSwitch: (info) => {
                       const line = credentialSwitchLine(info);
+                      log(
+                        isCi
+                          ? formatWorkflowCommand("warning", line)
+                          : `warning: ${line}`,
+                      );
+                    },
+                    onRefused: (reason) => {
+                      const line = `${credentialRefusedLine(credentialFallback.from, credentialFallback.credential.kind)}: ${reason}`;
                       log(
                         isCi
                           ? formatWorkflowCommand("warning", line)
@@ -999,7 +1006,8 @@ export async function reviewPr(
             await productionRuntime.dispose();
           }
           if (fallbackRunner !== undefined) {
-            credentialFallbackRecord = fallbackRunner.record();
+            const switched = fallbackRunner.record();
+            if (switched !== undefined) recordCredentialFallback(switched);
             await fallbackRunner.dispose();
           }
         }

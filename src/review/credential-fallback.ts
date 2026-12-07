@@ -59,6 +59,11 @@ export interface CredentialFallbackOptions {
   // When the build throws: the step keeps its own failure, and this says why
   // the fallback did not run.
   readonly onBuildError?: (error: unknown) => void;
+  // Set when the permit refused the move (fallback-permit.ts): the fallback is
+  // never built, and on the first spent quota `onRefused` says why, so the
+  // failure the run reports is not left without its reason.
+  readonly refused?: string;
+  readonly onRefused?: (reason: string) => void;
 }
 
 const KIND_LABEL: Record<ClaudeCredentialKind, string> = {
@@ -76,6 +81,15 @@ export function credentialSwitchLine(info: {
   const billing =
     info.to === "api_key" ? ", billed per token" : ", on its own quota";
   return `the ${KIND_LABEL[info.from]} is out of quota: ${info.step} and every later Claude step run on the ${KIND_LABEL[info.to]}${billing} (credentials.claude lists both)`;
+}
+
+// The start of the line a run prints when its quota ran out and the permit
+// refused the move; the caller appends the permit's reason.
+export function credentialRefusedLine(
+  from: ClaudeCredentialKind,
+  to: ClaudeCredentialKind,
+): string {
+  return `the ${KIND_LABEL[from]} is out of quota and the review did not move to the ${KIND_LABEL[to]}`;
 }
 
 // Whether a step runs on Claude: its first route does, or it has no route (the
@@ -112,6 +126,7 @@ export class CredentialFallbackRunner implements StepRunner {
   private readonly options: CredentialFallbackOptions;
   private fallback: Promise<FallbackRuntime | undefined> | undefined;
   private switched = false;
+  private refusalTold = false;
   private readonly steps: string[] = [];
 
   constructor(primary: StepRunner, options: CredentialFallbackOptions) {
@@ -129,6 +144,13 @@ export class CredentialFallbackRunner implements StepRunner {
     }
     const result = await this.primary.run(step);
     if (!claudeQuotaSpent(step, result) || this.options.cancelled()) {
+      return result;
+    }
+    if (this.options.refused !== undefined) {
+      if (!this.refusalTold) {
+        this.refusalTold = true;
+        this.options.onRefused?.(this.options.refused);
+      }
       return result;
     }
     const runtime = await this.fallbackRuntime();

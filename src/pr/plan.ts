@@ -90,11 +90,9 @@ export type PrPlanAndConfirmResult =
       maxVerificationSteps: number;
       statusTargetUrl: string | undefined;
       // The Claude credential the run may move to when its own runs out of
-      // quota, when the permit allows it (fallback-permit.ts).
+      // quota, with `refused` set when the permit does not allow the move
+      // (fallback-permit.ts): the run then says why when the quota runs out.
       credentialFallback?: RunCredentialFallback;
-      // Why a listed and present fallback is not permitted for this run, for
-      // the failure's text when the chosen credential then runs out.
-      credentialFallbackRefused?: string;
     };
 
 // The pending's target_url (SB3 follow-up): in GitHub Actions it is this run's attempt, so the
@@ -367,7 +365,6 @@ function resolveCredentialFallback(params: {
   ciFallbackRoleBilling?: ModelRoleBilling;
 }): {
   credentialFallback?: RunCredentialFallback;
-  credentialFallbackRefused?: string;
 } {
   const credential = params.claudeRun.fallback;
   const from = params.claudeRun.kind;
@@ -383,6 +380,11 @@ function resolveCredentialFallback(params: {
     limits: readPlatformLimits(process.env),
     roleBilling: params.ciFallbackRoleBilling,
   });
-  if (!permit.permitted) return { credentialFallbackRefused: permit.reason };
-  return { credentialFallback: { from, credential } };
+  return {
+    credentialFallback: {
+      from,
+      credential,
+      ...(permit.permitted ? {} : { refused: permit.reason }),
+    },
+  };
 }

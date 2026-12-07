@@ -6,6 +6,7 @@ import type { ResolvedModelRoute } from "../../src/execution/contracts";
 import type { FailureCause } from "../../src/execution/failure-policy";
 import {
   CredentialFallbackRunner,
+  credentialRefusedLine,
   credentialSwitchLine,
 } from "../../src/review/credential-fallback";
 import type {
@@ -248,6 +249,56 @@ describe("what never switches", () => {
     expect(h.buildErrors).toHaveLength(1);
     expect(h.switches).toEqual([]);
     expect(h.runner.record()).toBeUndefined();
+  });
+});
+
+describe("a fallback the permit refused", () => {
+  test("never builds, and says why once, on the first spent quota", async () => {
+    const primary = new Scripted((s) => failed(s.name, "quota_exhausted"));
+    let builds = 0;
+    const told: string[] = [];
+    const runner = new CredentialFallbackRunner(primary, {
+      from: "subscription",
+      to: "api_key",
+      build: async () => {
+        builds++;
+        throw new Error("unreachable");
+      },
+      cancelled: () => false,
+      refused: "the PR changes 80 files, over the 50-file limit",
+      onRefused: (reason) => told.push(reason),
+    });
+    const ok1 = await runner.run(step("hunter-a", "claude-code"));
+    await runner.run(step("hunter-b", "claude-code"));
+    expect(ok1.finalCause).toBe("quota_exhausted");
+    expect(builds).toBe(0);
+    expect(told).toEqual(["the PR changes 80 files, over the 50-file limit"]);
+    expect(primary.calls).toHaveLength(2);
+    expect(runner.record()).toBeUndefined();
+    expect(
+      `${credentialRefusedLine("subscription", "api_key")}: ${told[0]}`,
+    ).toBe(
+      "the Claude subscription is out of quota and the review did not move to the Claude API key: the PR changes 80 files, over the 50-file limit",
+    );
+  });
+
+  test("a run whose quota never runs out says nothing", async () => {
+    const told: string[] = [];
+    const runner = new CredentialFallbackRunner(
+      new Scripted((s) => ok(s.name)),
+      {
+        from: "subscription",
+        to: "api_key",
+        build: async () => {
+          throw new Error("unreachable");
+        },
+        cancelled: () => false,
+        refused: "over the limit",
+        onRefused: (reason) => told.push(reason),
+      },
+    );
+    await runner.run(step("hunter-a", "claude-code"));
+    expect(told).toEqual([]);
   });
 });
 

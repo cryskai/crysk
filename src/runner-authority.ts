@@ -397,7 +397,10 @@ export async function withClaudeDiscoveryAllowlist(
 // exactly when the run uses the API key and needs no knowledge of the order itself.
 // One side effect on #279: with the subscription chosen, the run env carries no key,
 // so a degraded projection runs on no credential and fails, instead of quietly
-// switching to a key mid-run.
+// switching to a key mid-run. The credential fallback (review/credential-fallback.ts)
+// is not that switch: it moves only on an exhausted quota the CLI reported, only to a
+// listed credential, through a second runtime whose env holds that one alone (so this
+// predicate answers for it the same way), and it announces itself.
 //
 // Both arguments default to the "nothing is known" case (`env: {}`,
 // `hasBroker: false`) so a caller that omits them — every existing call site
