@@ -78,6 +78,10 @@ import { readLocalIgnoreRules } from "../ignore-read";
 import type { ProductionRuntime } from "../production-runtime";
 import { resolveRunnerAuthority } from "../runner-authority";
 import { resolveRunClaudeCredential } from "../security/claude-credential";
+import {
+  type CredentialFallbackRunner,
+  credentialSwitchLine,
+} from "./credential-fallback";
 
 // The lines that close a local --dry-run. The run itself returns 0 whatever
 // the verdict (a real review that the size gate skips exits 1), so the warning
@@ -377,7 +381,14 @@ export async function review(options: CliOptions): Promise<number> {
     prTitle = subject.stdout.trim();
   }
   let productionRuntime: ProductionRuntime | undefined;
+  let fallbackRunner: CredentialFallbackRunner | undefined;
   try {
+    // S4 of the credential fallback: a local run moves to the next listed
+    // Claude credential too, announced on a `warning:` line. Its size gate
+    // already applied whatever the credential, and it reads no platform
+    // limits, so it needs no permit (fallback-permit.ts). A dry run spawns
+    // nothing and builds none.
+    const fallbackCredential = options.dryRun ? undefined : claudeRun.fallback;
     const prepared = await prepareRunnerForRoute({
       routePlan,
       productionAdmission,
@@ -386,8 +397,22 @@ export async function review(options: CliOptions): Promise<number> {
       ceilingController,
       onProgress: progress.onProgress,
       maxConcurrentSteps: resolveMaxConcurrentSteps(config),
+      ...(fallbackCredential === undefined || claudeRun.kind === undefined
+        ? {}
+        : {
+            credentialFallback: {
+              from: claudeRun.kind,
+              credential: fallbackCredential,
+              onSwitch: (info) => log(`warning: ${credentialSwitchLine(info)}`),
+              onBuildError: (error) =>
+                log(
+                  `warning: the Claude credential fallback could not start: ${error instanceof Error ? error.message : String(error)}`,
+                ),
+            },
+          }),
     });
     productionRuntime = prepared.productionRuntime;
+    fallbackRunner = prepared.credentialFallback;
     result = await runPipeline(
       {
         // Local mode has no PR number. 0 is the schema-legal "not a PR" value
@@ -434,8 +459,13 @@ export async function review(options: CliOptions): Promise<number> {
     // loop alive and hangs process exit on the error path.
     progress.stop();
     await unregisterActiveRun(process.pid);
-    if (productionRuntime !== undefined) {
-      await productionRuntime.dispose();
+    // Each runtime is released even when the other's release throws.
+    try {
+      if (productionRuntime !== undefined) {
+        await productionRuntime.dispose();
+      }
+    } finally {
+      if (fallbackRunner !== undefined) await fallbackRunner.dispose();
     }
   }
   const wallMs = Math.round(performance.now() - started);

@@ -81,12 +81,28 @@ import {
 } from "../execution/admission";
 import { ConcurrencyLimiter } from "../execution/concurrency-limiter";
 import {
+  InMemorySpendLedger,
+  type SpendLedger,
+} from "../execution/spend-limiter";
+import {
   createProductionRuntime,
   type ProductionAdmissionContext,
   type ProductionRuntime,
+  prepareProductionAdmissionContext,
 } from "../production-runtime";
-import type { RunnerAuthorityResolution } from "../runner-authority";
-import type { RunClaudeCredential } from "../security/claude-credential";
+import {
+  type RunnerAuthorityResolution,
+  resolveRunnerAuthority,
+} from "../runner-authority";
+import type {
+  ClaudeFallbackCredential,
+  RunClaudeCredential,
+} from "../security/claude-credential";
+import {
+  type CredentialFallbackOptions,
+  CredentialFallbackRunner,
+  type FallbackRuntime,
+} from "./credential-fallback";
 
 // The codegraph server, and ONLY the codegraph server. Written per run and
 // handed to every step together with the runner's --strict-mcp-config: an
@@ -614,7 +630,99 @@ export function admissionGateFor(
 
 export interface PreparedPipelineRunner {
   productionRuntime: ProductionRuntime | undefined;
+  // Present when the run may move to another Claude credential: the caller's
+  // `finally` disposes it beside `productionRuntime`, and its record() goes in
+  // the run's report.
+  credentialFallback?: CredentialFallbackRunner;
   deps: PipelineDeps;
+}
+
+// The run's permitted Claude credential fallback (plan time: the credential the
+// resolver kept, and the permit's verdict). The shells' notices ride along.
+export interface RunCredentialFallback {
+  readonly from: NonNullable<RunClaudeCredential["kind"]>;
+  readonly credential: ClaudeFallbackCredential;
+  readonly onSwitch?: CredentialFallbackOptions["onSwitch"];
+  readonly onBuildError?: CredentialFallbackOptions["onBuildError"];
+  // The permit's reason when it refused the move: the wrapper then only says
+  // why, on the first spent quota, and never builds the fallback.
+  readonly refused?: string;
+  readonly onRefused?: CredentialFallbackOptions["onRefused"];
+}
+
+// The fallback credential's runtime, built the way the run's first one is: the
+// same plan admitted on the fallback's env and kind, or, on the legacy no-plan
+// path, a ClaudeCodeRunner on that env. The OpenCode broker pool, secret names
+// and free-model verdicts of the first admission are reused, so the second one
+// re-probes nothing it already knows.
+async function buildFallbackRuntime(params: {
+  routePlan: ResolvedRoutePlan | undefined;
+  productionAdmission: ProductionAdmissionContext | undefined;
+  workspaceRoot: string;
+  credential: ClaudeFallbackCredential;
+  signal: AbortSignal;
+  attemptAdmissionGate: AttemptAdmissionGate | undefined;
+  spendLedger: SpendLedger;
+}): Promise<FallbackRuntime> {
+  const gate =
+    params.attemptAdmissionGate === undefined
+      ? {}
+      : { attemptAdmissionGate: params.attemptAdmissionGate };
+  if (
+    params.routePlan === undefined ||
+    params.productionAdmission === undefined
+  ) {
+    const authority = await resolveRunnerAuthority({
+      workspaceRoot: params.workspaceRoot,
+      env: params.credential.env,
+      claudeCredential: params.credential.kind,
+    });
+    if (authority.error !== undefined) {
+      throw new CliError(`execution authority unavailable: ${authority.error}`);
+    }
+    return {
+      runner: new ClaudeCodeRunner({
+        ...authority.runnerOptions,
+        signal: params.signal,
+        ...gate,
+      }),
+      dispose: async () => {},
+    };
+  }
+  const first = params.productionAdmission.authorityOptions;
+  const admission = await prepareProductionAdmissionContext({
+    workspaceRoot: params.workspaceRoot,
+    plan: params.routePlan,
+    env: params.credential.env,
+    claudeCredential: params.credential.kind,
+    ...(first.openCodeSecretNames === undefined
+      ? {}
+      : { openCodeSecretNames: first.openCodeSecretNames }),
+    ...(first.openCodeBrokerFor === undefined
+      ? {}
+      : { openCodeBrokerFor: first.openCodeBrokerFor }),
+    ...(params.productionAdmission.freeModelProbe === undefined
+      ? {}
+      : { freeModelProbe: params.productionAdmission.freeModelProbe }),
+  });
+  if ("error" in admission) {
+    throw new CliError(`fallback admission failed: ${admission.error}`);
+  }
+  const runtime = await createProductionRuntime({
+    ...admission.authorityOptions,
+    plan: params.routePlan,
+    workspaceRoot: params.workspaceRoot,
+    registry: admission.registry,
+    evidence: admission.evidence,
+    ...(admission.freeModelProbe === undefined
+      ? {}
+      : { freeModelProbe: admission.freeModelProbe }),
+    mode: "production",
+    signal: params.signal,
+    spendLedger: params.spendLedger,
+    ...gate,
+  });
+  return { runner: runtime.runner, dispose: () => runtime.dispose() };
 }
 
 // The run-lifecycle core (Target 1 + Target 3): create the production
@@ -633,8 +741,13 @@ export async function prepareRunnerForRoute(params: {
   ceilingController: AbortController;
   onProgress: PipelineDeps["onProgress"];
   maxConcurrentSteps?: number;
+  // The permitted Claude credential fallback (credential-fallback.ts). Absent
+  // runs exactly as before: no wrapper, the same runner.
+  credentialFallback?: RunCredentialFallback;
 }): Promise<PreparedPipelineRunner> {
   const attemptAdmissionGate = admissionGateFor(params.maxConcurrentSteps);
+  // One ledger for the run, shared with a fallback runtime built later.
+  const spendLedger = new InMemorySpendLedger();
   const productionRuntime =
     params.routePlan === undefined || params.productionAdmission === undefined
       ? undefined
@@ -652,25 +765,61 @@ export async function prepareRunnerForRoute(params: {
             : { freeModelProbe: params.productionAdmission.freeModelProbe }),
           mode: "production",
           signal: params.ceilingController.signal,
+          spendLedger,
           // Absent when no cap is configured: the runtime then gets no gate,
           // exactly as before this key existed.
           ...(attemptAdmissionGate === undefined
             ? {}
             : { attemptAdmissionGate }),
         });
+  const primary =
+    productionRuntime !== undefined
+      ? productionRuntime.runner
+      : new ClaudeCodeRunner({
+          ...params.runnerAuthority.runnerOptions,
+          signal: params.ceilingController.signal,
+          ...(attemptAdmissionGate === undefined
+            ? {}
+            : { attemptAdmissionGate }),
+        });
+  const fallback = params.credentialFallback;
+  const credentialFallback =
+    fallback === undefined
+      ? undefined
+      : new CredentialFallbackRunner(primary, {
+          from: fallback.from,
+          to: fallback.credential.kind,
+          // One concurrency cap across both runtimes: the run's steps share
+          // it whichever credential they run on.
+          build: () =>
+            buildFallbackRuntime({
+              routePlan: params.routePlan,
+              productionAdmission: params.productionAdmission,
+              workspaceRoot: params.workspaceRoot,
+              credential: fallback.credential,
+              signal: params.ceilingController.signal,
+              attemptAdmissionGate,
+              spendLedger,
+            }),
+          cancelled: () => params.ceilingController.signal.aborted,
+          ...(fallback.onSwitch === undefined
+            ? {}
+            : { onSwitch: fallback.onSwitch }),
+          ...(fallback.onBuildError === undefined
+            ? {}
+            : { onBuildError: fallback.onBuildError }),
+          ...(fallback.refused === undefined
+            ? {}
+            : { refused: fallback.refused }),
+          ...(fallback.onRefused === undefined
+            ? {}
+            : { onRefused: fallback.onRefused }),
+        });
   return {
     productionRuntime,
+    ...(credentialFallback === undefined ? {} : { credentialFallback }),
     deps: {
-      runner:
-        productionRuntime !== undefined
-          ? productionRuntime.runner
-          : new ClaudeCodeRunner({
-              ...params.runnerAuthority.runnerOptions,
-              signal: params.ceilingController.signal,
-              ...(attemptAdmissionGate === undefined
-                ? {}
-                : { attemptAdmissionGate }),
-            }),
+      runner: credentialFallback ?? primary,
       ...(productionRuntime !== undefined
         ? {
             transportRegistry: productionRuntime.registry,

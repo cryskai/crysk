@@ -136,6 +136,10 @@ export interface ProductionRuntimeOptions extends RunnerAuthorityOptions {
   // prepareProductionAdmissionContext) so the two cannot disagree across a
   // provider flip — use `createFreeModelProbe` (memoised per provider/model).
   readonly freeModelProbe?: FreeModelProbe;
+  // The ledger its paid attempts settle in; absent, the runner keeps its own.
+  // A run with a Claude credential fallback hands the same one to both
+  // runtimes, so a fenced metered bucket stays fenced on either.
+  readonly spendLedger?: SpendLedger;
 }
 
 export interface ProductionRuntime {
@@ -2189,6 +2193,9 @@ export async function createProductionRuntime(
     graceMarginMs: options.graceMarginMs,
     leaseTracker,
     ...(options.env === undefined ? {} : { childEnv: options.env }),
+    ...(options.spendLedger === undefined
+      ? {}
+      : { spendLedger: options.spendLedger }),
   });
 
   return {

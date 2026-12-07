@@ -471,9 +471,10 @@ OpenCode credential is a provider plus its kind (`provider_api_token`, `opencode
 
 A plan on a single OpenCode credential behaves exactly as before.
 
-### claude-code: one credential per run, in the order you choose
+### claude-code: the credentials, in the order you choose
 
-A run uses exactly **one** Claude credential, chosen once when it starts and never switched mid-run. Set
+A run starts on **one** Claude credential, chosen once when it starts. It moves to the next listed one only
+when that credential runs out of quota (see [When the credential runs out](#when-the-credential-runs-out)). Set
 the order in your person config (`~/.crysk/config.json`; a repository file cannot set it; in CI, the
 `CRYSK_CREDENTIALS` variable passed as the action's `credentials` input):
 
@@ -493,8 +494,34 @@ Claude credentials. A dry run never stops for this: it authenticates nothing.
 
 **The default, when `credentials` is absent, is `["subscription", "api_key"]`.** This is a billing change
 for anyone who has both a subscription and an API key: before, the Claude CLI preferred the key whenever
-`ANTHROPIC_API_KEY` was set and the review billed per token; now the subscription runs and the key is not
-used. Put `api_key` first to keep billing per token. With only one of them set, nothing changes.
+`ANTHROPIC_API_KEY` was set and the review billed per token; now the subscription runs first, and the key is
+used only when the subscription runs out of quota. Put `api_key` first to keep billing per token, or list
+only `["subscription"]` so the key is never used. With only one of them set, nothing changes.
+
+#### When the credential runs out
+
+When a step fails because the run's Claude credential is out of quota (a subscription's usage window, an API
+key's credit or spend limit), the run moves to the next credential in the list that is set:
+
+- The failed step runs again on it, and every later Claude step goes straight to it. The spent credential
+  takes no more requests in that run, and the run never moves back.
+- Only an exhausted quota moves it, as the Claude CLI reports it. A rejected key or token (`auth_invalid`)
+  and a short rate limit do not: a rejected credential has to be fixed, and a rate limit is retried on the
+  same credential.
+- The other Claude models of a role (`models` lists up to three) are skipped on the spent credential, since
+  they would hit the same limit. A model on another provider in that list still runs.
+- Moving to the API key bills per token, so it happens only when the review would also have run had it
+  started on the key: within the size limits a review on the key has (`4000` lines and `50` files in CI
+  unless you set them) and within the Crysk platform's dollar limits. A `/crysk review` comment clears those
+  limits for the run, and for the move with them. A local run moves within the limits it already passed.
+  Moving to the subscription has no such check.
+- The run says so: a `warning:` line (a `::warning::` annotation in CI) names the step and both credentials.
+  In CI the run report tells the platform which steps ran on which credential, and a review that finished
+  on the key does not pause the repository's automatic reviews.
+- A credential that is not listed is never used, so `["subscription"]` or `["api_key"]` turns this off.
+
+Each child still sees one credential: the steps on the fallback run in a second runtime whose environment
+holds only that one.
 
 The Claude child sees only the chosen credential, under the CLI's own name: `CLAUDE_CODE_OAUTH_TOKEN` for the
 subscription, `ANTHROPIC_API_KEY` for the key. The other one, and `ANTHROPIC_AUTH_TOKEN`, are removed from its

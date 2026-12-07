@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   CLI_RECORD_FILE,
+  CREDENTIAL_FALLBACK_FILE,
   parseCliRecord,
   RESOLVE_THREADS_FILE,
 } from "../../src/ci/outcome";
@@ -1994,5 +1995,82 @@ describe("platform-report.ts runs before `bun install`", () => {
       expect(files).toContain(path.join(ROOT, reached));
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+// odd/tasks/claude-credential-fallback.md S7: the run moved to its fallback
+// Claude credential, and the report says so with secret names only.
+describe("runReportStep: credential_fallback", () => {
+  function outcomeDir(files: Record<string, string>): string {
+    const dir = mkdtempSync(path.join(tmpdir(), "platform-report-fallback-"));
+    for (const [name, text] of Object.entries(files)) {
+      writeFileSync(path.join(dir, name), text);
+    }
+    return dir;
+  }
+
+  async function sentWith(env: Record<string, string>) {
+    const { fn, calls } = fakeFetch((call) =>
+      call.url.endsWith("/runs/report")
+        ? json(200, { run_id: "r1", recorded: true })
+        : json(200, { stored: 0, recorded: true, mode: "metadata_only" }),
+    );
+    await runReportStep({
+      fetch: fn,
+      env: {
+        CRYSK_RUN_TOKEN: RUN_TOKEN,
+        CRYSK_OUTCOME: "reviewed",
+        TRIGGER_PR: "7",
+        TRIGGER_HEAD_SHA: TRIGGER_HEAD,
+        ...env,
+      },
+      baseUrl: BASE,
+      stdout: () => {},
+    });
+    const report = calls.find((c) => c.url.endsWith("/runs/report"));
+    return JSON.parse(String(report?.init.body));
+  }
+
+  const RECORD = JSON.stringify({
+    from: "subscription",
+    to: "api_key",
+    cause: "quota_exhausted",
+    steps: ["hunter-general", "refuter-F001"],
+  });
+
+  test("a reviewed run that moved to the key sends the field and no account_refusal", async () => {
+    const sent = await sentWith({
+      CRYSK_RUN_DIR: fixtureDir({ "findings.json": FINDINGS }),
+      CRYSK_OUTCOME_DIR: outcomeDir({ [CREDENTIAL_FALLBACK_FILE]: RECORD }),
+    });
+    expect(sent.outcome).toBe("reviewed");
+    expect(sent.credential_fallback).toEqual({
+      from: "CRYSK_CLAUDE_OAUTH_TOKEN",
+      to: "CRYSK_CLAUDE_API_KEY",
+      cause: "quota_exhausted",
+      steps: ["hunter-general", "refuter-F001"],
+    });
+    expect(sent).not.toHaveProperty("account_refusal");
+  });
+
+  for (const [label, text] of [
+    ["a malformed record", "{"],
+    ["an unknown kind", RECORD.replace("api_key", "token")],
+    ["the same kind twice", RECORD.replace("api_key", "subscription")],
+    ["another cause", RECORD.replace("quota_exhausted", "auth_invalid")],
+    ["no valid step", RECORD.replace(/\[.*\]/, '["../x y"]')],
+  ] as const) {
+    test(`${label} sends no field`, async () => {
+      const sent = await sentWith({
+        CRYSK_OUTCOME_DIR: outcomeDir({ [CREDENTIAL_FALLBACK_FILE]: text }),
+      });
+      expect(sent.outcome).toBe("reviewed");
+      expect(sent).not.toHaveProperty("credential_fallback");
+    });
+  }
+
+  test("a run with no record sends no field (previous behavior)", async () => {
+    const sent = await sentWith({ CRYSK_OUTCOME_DIR: outcomeDir({}) });
+    expect(sent).not.toHaveProperty("credential_fallback");
   });
 });

@@ -311,6 +311,26 @@ export const CLAUDE_ERROR_ROWS: ClaudeErrorRow[] = [
     cause: "network_transient",
     retried: true,
   },
+  // The run broke off mid-way, so `result` holds the model's own words: words about a
+  // usage limit there (a review of billing code) are not the API's refusal, and must
+  // never move the run onto another credential.
+  {
+    name: "aborted_tools whose words mention a usage limit",
+    terminalReason: "aborted_tools",
+    message: "The billing module raises when the usage limit is reached.",
+    exitCode: 1,
+    cause: "network_transient",
+    retried: true,
+  },
+  {
+    name: "error_during_execution whose words mention a usage limit",
+    subtype: "error_during_execution",
+    message:
+      "You've hit your 5-hour limit in the test fixture, so the check fails.",
+    exitCode: 1,
+    cause: "network_transient",
+    retried: true,
+  },
   {
     name: "model_error",
     terminalReason: "model_error",

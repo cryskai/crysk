@@ -315,9 +315,10 @@ function sent(requests: TransportRequest[]): string[] {
 const SONNET_THEN_OPUS = ["claude:sonnet-latest", "claude:opus-latest"];
 
 describe("the causes that move to the next model", () => {
+  // quota_exhausted is not here: on Claude it is the account's limit, so it
+  // skips the other Claude models (the describe below).
   const MOVING: TransportFailureCause[] = [
     "rate_limit",
-    "quota_exhausted",
     "network_transient",
     "protocol_truncation",
     "model_unavailable",
@@ -523,6 +524,90 @@ describe("the causes that never move", () => {
       const result = await runtime.runner.run(stepFor(route));
       expect(sent(requests)).toEqual(["claude-code:sonnet"]);
       expect(result.status).toBe("failed");
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+describe("quota_exhausted on Claude skips the models on the same credential", () => {
+  test("a spent Claude account skips every Claude model, records why, and runs the OpenCode one", async () => {
+    const claudeRequests: TransportRequest[] = [];
+    const openRequests: TransportRequest[] = [];
+    const route = hunterRoute([
+      "claude:sonnet-latest",
+      "claude:opus-latest",
+      "opencode:openai/gpt-4o",
+    ]);
+    const runtime = await runtimeFor([route], {
+      "claude-code": scriptedTransport(
+        "claude-code",
+        () => fail("quota_exhausted"),
+        claudeRequests,
+      ),
+      opencode: scriptedTransport("opencode", () => ok(), openRequests),
+    });
+    try {
+      const result = await runtime.runner.run(stepFor(route));
+      expect(sent(claudeRequests)).toEqual(["claude-code:sonnet"]);
+      expect(sent(openRequests)).toEqual(["opencode:gpt-4o"]);
+      expect(result.status).toBe("ok");
+      expect(
+        result.modelAttempts?.map((a) => [
+          a.route.modelSnapshot,
+          a.status,
+          a.attempts,
+          a.cause,
+        ]),
+      ).toEqual([
+        ["sonnet", "failed", 1, "quota_exhausted"],
+        ["opus", "skipped", 0, "quota_exhausted"],
+        ["gpt-4o", "ok", 1, undefined],
+      ]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  test("with only Claude models, the step fails on the quota after one request", async () => {
+    const requests: TransportRequest[] = [];
+    const route = hunterRoute(SONNET_THEN_OPUS);
+    const runtime = await runtimeFor([route], {
+      "claude-code": scriptedTransport(
+        "claude-code",
+        () => fail("quota_exhausted"),
+        requests,
+      ),
+    });
+    try {
+      const result = await runtime.runner.run(stepFor(route));
+      expect(sent(requests)).toEqual(["claude-code:sonnet"]);
+      expect(result.status).toBe("failed");
+      expect(result.finalCause).toBe("quota_exhausted");
+      expect(result.attempts).toBe(1);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  test("an OpenCode quota still moves to the next model (its quota can be per model)", async () => {
+    const requests: TransportRequest[] = [];
+    const route = hunterRoute([
+      "opencode:openai/gpt-4o",
+      "opencode:openai/gpt-4.1",
+    ]);
+    const runtime = await runtimeFor([route], {
+      opencode: scriptedTransport(
+        "opencode",
+        (r) =>
+          r.route.modelSnapshot === "gpt-4o" ? fail("quota_exhausted") : ok(),
+        requests,
+      ),
+    });
+    try {
+      const result = await runtime.runner.run(stepFor(route));
+      expect(sent(requests)).toEqual(["opencode:gpt-4o", "opencode:gpt-4.1"]);
+      expect(result.status).toBe("ok");
     } finally {
       await runtime.dispose();
     }

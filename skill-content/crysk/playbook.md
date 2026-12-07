@@ -11,7 +11,7 @@ Read the live state before acting, and do not answer from memory:
 - [crysk.dev/docs](https://crysk.dev/docs/): every page is also Markdown at the same URL with `.md`, indexed by
   [llms.txt](https://crysk.dev/llms.txt).
 
-If Crysk is not on `PATH`, run commands as `npx -y crysk@0.13.2 <command>`.
+If Crysk is not on `PATH`, run commands as `npx -y crysk@0.14.0 <command>`.
 
 ## Mental model
 
@@ -27,8 +27,9 @@ If Crysk is not on `PATH`, run commands as `npx -y crysk@0.13.2 <command>`.
   its profile's judge models. Names: `claude:<sonnet|opus|haiku|fable>-latest`, a pinned `claude:claude-…`, or
   `opencode:<provider>/<model>`.
 - **Crysk stores no credential.** It reads the Claude CLI's login, `CRYSK_CLAUDE_*` variables (or `ANTHROPIC_API_KEY` /
-  `CLAUDE_CODE_OAUTH_TOKEN`) or OpenCode's `auth.json`. A run uses one Claude credential, the first set in
-  `credentials.claude` (default `["subscription", "api_key"]`).
+  `CLAUDE_CODE_OAUTH_TOKEN`) or OpenCode's `auth.json`. A run starts on the first Claude credential set in
+  `credentials.claude` (default `["subscription", "api_key"]`) and moves to the next listed one only when it runs out
+  of quota (moving to the key only within the size and dollar limits of a run billed per token).
 
 ## Rules
 

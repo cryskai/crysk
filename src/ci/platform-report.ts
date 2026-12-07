@@ -60,6 +60,9 @@ import {
   accountRefusalOf,
   actionSecretName,
   CLI_RECORD_FILE,
+  CREDENTIAL_FALLBACK_FILE,
+  type CredentialFallbackReport,
+  credentialFallbackReportOf,
   parseCliRecord,
   RESOLVE_THREADS_FILE,
   resolveThreadIds,
@@ -137,6 +140,10 @@ export interface RunReportBody {
   // #573: every hunter stopped on the same refusal of the account. Names of secrets only,
   // never a value. The platform holds this repository's reviews on it.
   account_refusal?: ReportAccountRefusal;
+  // The run moved to the next listed Claude credential when its own ran out of quota
+  // (odd/tasks/claude-credential-fallback.md S7). Names of secrets only. A run that
+  // switched and reviewed sends no account_refusal, so the platform holds nothing.
+  credential_fallback?: CredentialFallbackReport;
   // #562: review comment ids whose verified-gone reply posted and whose thread resolve the
   // workflow token was refused. The platform resolves those threads with the App's
   // installation. Positive integers, at most 100, no duplicates; absent when there are none.
@@ -181,6 +188,7 @@ export interface BuildRunReportInput {
   triggerHeadSha: string;
   run: RunDirFacts;
   accountRefusal?: ReportAccountRefusal;
+  credentialFallback?: CredentialFallbackReport;
   resolveThreads?: readonly number[];
 }
 
@@ -206,11 +214,15 @@ export function buildRunReport(
   // The fields the outcome directory adds, on both report shapes.
   const outcomeFields: Pick<
     RunReportBody,
-    "account_refusal" | "resolve_threads"
-  > =
-    input.accountRefusal === undefined
+    "account_refusal" | "credential_fallback" | "resolve_threads"
+  > = {
+    ...(input.accountRefusal === undefined
       ? {}
-      : { account_refusal: input.accountRefusal };
+      : { account_refusal: input.accountRefusal }),
+    ...(input.credentialFallback === undefined
+      ? {}
+      : { credential_fallback: input.credentialFallback }),
+  };
   const resolveThreads = resolveThreadIds(input.resolveThreads ?? []);
   if (resolveThreads.length > 0) {
     outcomeFields.resolve_threads = resolveThreads;
@@ -805,6 +817,22 @@ export function readAccountRefusal(
   };
 }
 
+// What the CLI recorded of its credential fallback. A missing, unreadable or malformed
+// record is none: the report still goes out without it.
+export function readCredentialFallback(
+  outcomeDir: string,
+  readText: (file: string) => string = (file) => readFileSync(file, "utf8"),
+): CredentialFallbackReport | undefined {
+  if (outcomeDir === "") return undefined;
+  try {
+    return credentialFallbackReportOf(
+      JSON.parse(readText(path.join(outcomeDir, CREDENTIAL_FALLBACK_FILE))),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 // #562: the review comment ids whose thread resolve the workflow token was refused. A
 // missing, unreadable or malformed record is none: the report still goes out without them.
 export function readResolveThreads(
@@ -1053,6 +1081,10 @@ export async function runReportStep(deps: RunReportStepDeps): Promise<number> {
       triggerHeadSha: deps.env.TRIGGER_HEAD_SHA ?? "",
       run,
       accountRefusal: readAccountRefusal(
+        deps.env.CRYSK_OUTCOME_DIR ?? "",
+        deps.readText,
+      ),
+      credentialFallback: readCredentialFallback(
         deps.env.CRYSK_OUTCOME_DIR ?? "",
         deps.readText,
       ),

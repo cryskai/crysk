@@ -17,6 +17,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import {
+  recordCredentialFallback,
   recordPendingCreatedAt,
   recordResolveThreads,
   recordReviewDelivered,
@@ -29,6 +30,7 @@ import {
 import {
   CLI_RECORD_FILE,
   type CliRecord,
+  CREDENTIAL_FALLBACK_FILE,
   MAX_RESOLVE_THREADS,
   PENDING_AT_FILE,
   parseCliRecord,
@@ -629,5 +631,40 @@ describe("recordResolveThreads", () => {
     expect(kept[0]).toBe(7);
     expect(new Set(kept).size).toBe(kept.length);
     expect(kept.every((id) => Number.isSafeInteger(id) && id > 0)).toBe(true);
+  });
+});
+
+describe("recordCredentialFallback", () => {
+  let root: string;
+  let dir: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(path.join(os.tmpdir(), "prhero-cli-fallback-"));
+    dir = path.join(root, "outcome");
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const RECORD = {
+    from: "subscription",
+    to: "api_key",
+    cause: "quota_exhausted",
+    steps: ["hunter-general"],
+  } as const;
+
+  test("writes the kinds and steps in action mode, and no value", () => {
+    recordCredentialFallback(RECORD, { CRYSK_OUTCOME_DIR: dir });
+    expect(
+      JSON.parse(
+        readFileSync(path.join(dir, CREDENTIAL_FALLBACK_FILE), "utf8"),
+      ),
+    ).toEqual(RECORD);
+  });
+
+  test("writes nothing outside action mode", () => {
+    recordCredentialFallback(RECORD, {});
+    expect(existsSync(path.join(dir, CREDENTIAL_FALLBACK_FILE))).toBe(false);
   });
 });

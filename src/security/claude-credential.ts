@@ -4,8 +4,11 @@
 // token, so a non-empty ANTHROPIC_API_KEY silently won over CLAUDE_CODE_OAUTH_TOKEN and
 // the review billed per token. Now `credentials.claude` names the order (default
 // `["subscription", "api_key"]`), the run uses the FIRST listed credential that is
-// present, decided once at run start and never switched mid-run, and the child sees
-// exactly that one credential under the CLI's own variable name.
+// present, decided once at run start, and the child sees exactly that one credential
+// under the CLI's own variable name. When that credential runs out of quota mid-run,
+// the next listed and present one takes over, announced and gated
+// (credential-fallback.ts): each child still sees exactly one credential, and an
+// unlisted one is never used.
 //
 // Three halves, kept apart so the decision is pure and testable:
 //   * claudeCredentialPresence: which credentials exist, and where each came from.
@@ -288,12 +291,50 @@ export function cryskIntakeEnv(
   return out;
 }
 
+// The credential a run may move to when the chosen one runs out of quota: the next
+// listed credential that is present (credential-fallback.ts). Its env is built exactly
+// like the run's own (claudeRunEnv on a selection of it), so a child on it sees that
+// one credential and never the chosen one. Kept apart from RunClaudeCredential.env on
+// purpose: that env reaches every binding, gate and child of the primary runtime, and
+// the fallback's secret must reach none of them.
+export interface ClaudeFallbackCredential {
+  readonly kind: ClaudeCredentialKind;
+  readonly source: ClaudeCredentialSource;
+  readonly env: Record<string, string | undefined>;
+}
+
 export interface RunClaudeCredential {
   readonly selection: ClaudeCredentialSelection;
   // The environment every runner, binding and gate of this run reads.
   readonly env: Record<string, string | undefined>;
   // The chosen kind, for the runner authority (an API key attaches no Keychain broker).
   readonly kind?: ClaudeCredentialKind;
+  // The listed and present credential after the chosen one, when there is one.
+  // Listing it is consent to pay with it, the default order included.
+  readonly fallback?: ClaudeFallbackCredential;
+}
+
+// The next listed credential after the chosen one that is present, or undefined.
+// Pure. An unlisted credential is never a fallback: listing is consent.
+export function selectClaudeFallback(
+  selection: ClaudeCredentialSelection,
+  presence: ClaudeCredentialPresence,
+):
+  | {
+      readonly kind: ClaudeCredentialKind;
+      readonly source: ClaudeCredentialSource;
+    }
+  | undefined {
+  if (selection.status !== "chosen") return undefined;
+  const after = selection.order.slice(
+    selection.order.indexOf(selection.kind) + 1,
+  );
+  for (const kind of after) {
+    const source = presence[kind];
+    if (source !== undefined && kind !== selection.kind)
+      return { kind, source };
+  }
+  return undefined;
 }
 
 // The probes behind defaultClaudeLoginPresent. Tests inject all three, so no test
@@ -347,9 +388,22 @@ export function resolveRunClaudeCredential(input: {
     ? { ...found, fromCryskSecrets: true }
     : found;
   const selection = selectClaudeCredential(input.credentials?.claude, presence);
+  const fallback = selectClaudeFallback(selection, presence);
   return {
     selection,
     env: claudeRunEnv(env, selection),
     ...(selection.status === "chosen" ? { kind: selection.kind } : {}),
+    ...(fallback === undefined || selection.status !== "chosen"
+      ? {}
+      : {
+          fallback: {
+            ...fallback,
+            env: claudeRunEnv(env, {
+              ...selection,
+              kind: fallback.kind,
+              source: fallback.source,
+            }),
+          },
+        }),
   };
 }

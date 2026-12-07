@@ -39,14 +39,26 @@ const PROVIDER_FAILURES: ReadonlySet<FailureCause> = new Set([
 
 // What a failed model's cause means for the rest of the list.
 //   next             run the next model;
-//   next_credential  the login was refused: skip every model on the same
-//                    credential, then run the next one on another;
+//   next_credential  the credential cannot serve another request: skip every
+//                    model on it, then run the next one on another;
 //   stop             the step ends on this model.
 export type FallbackMove = "next" | "next_credential" | "stop";
 
-export function fallbackMove(cause: FailureCause | undefined): FallbackMove {
+// `quota_exhausted` on a Claude route is the ACCOUNT's limit (a subscription's
+// 5-hour or weekly window, an API key's spend cap), never one model's: every
+// other Claude model on the same credential would hit the same 429, so they are
+// skipped (decision 5 of the credential fallback, credential-fallback.ts). An
+// OpenCode provider's quota can be per model, so there it still moves to the
+// next model.
+export function fallbackMove(
+  cause: FailureCause | undefined,
+  backend?: ResolvedModelRoute["backend"],
+): FallbackMove {
   if (cause === undefined) return "stop";
   if (cause === "auth_invalid") return "next_credential";
+  if (cause === "quota_exhausted" && backend === "claude-code") {
+    return "next_credential";
+  }
   return PROVIDER_FAILURES.has(cause) ? "next" : "stop";
 }
 
@@ -93,19 +105,23 @@ export async function runWithFallback(
       : (step.fallbackEfforts?.[index - 1] ?? step.effort);
   const modelAttempts: ModelAttempt[] = [];
   const results: StepResult[] = [];
-  const refusedCredentials = new Set<string>();
+  // Each credential that cannot serve another request, with the cause that
+  // ended it, so a model skipped on it records why.
+  const refusedCredentials = new Map<string, FailureCause>();
   let attemptsSoFar = 0;
 
   for (const [index, route] of candidates.entries()) {
     if (index > 0 && input.cancelled()) break;
     const credential = input.credentialOf(route);
-    if (credential !== undefined && refusedCredentials.has(credential)) {
+    const refusedBy =
+      credential === undefined ? undefined : refusedCredentials.get(credential);
+    if (refusedBy !== undefined) {
       modelAttempts.push({
         route,
         status: "skipped",
         attempts: 0,
         effort: effortOf(index),
-        cause: "auth_invalid",
+        cause: refusedBy,
       });
       continue;
     }
@@ -124,7 +140,11 @@ export async function runWithFallback(
       ...(index === 0 && step.routeKey !== undefined
         ? { routeKey: step.routeKey }
         : {}),
-      ...(attemptsSoFar === 0 ? {} : { attemptOffset: attemptsSoFar }),
+      // After the step's own base: a step rerun on another credential numbers
+      // its attempts after the ones already spent.
+      ...((step.attemptOffset ?? 0) + attemptsSoFar === 0
+        ? {}
+        : { attemptOffset: (step.attemptOffset ?? 0) + attemptsSoFar }),
       // A fallback's request names its own model (attempt evidence records
       // it beside the route); the first keeps the caller's.
       ...(index === 0 ? {} : { model: route.modelSnapshot || step.model }),
@@ -158,13 +178,13 @@ export async function runWithFallback(
       ...(result.usageV2 === undefined ? {} : { usageV2: result.usageV2 }),
     });
     if (result.status === "ok") break;
-    const move = fallbackMove(result.finalCause);
+    const move = fallbackMove(result.finalCause, route.backend);
     if (move === "stop") break;
     if (move === "next_credential") {
       // Without a credential identity the refusal cannot be scoped, so it
       // stops rather than spend another try on what may be the same login.
-      if (credential === undefined) break;
-      refusedCredentials.add(credential);
+      if (credential === undefined || result.finalCause === undefined) break;
+      refusedCredentials.set(credential, result.finalCause);
     }
   }
 
@@ -184,9 +204,12 @@ function reachedAttempts(result: StepResult): number {
 // Usage and reservations are summed, never replaced, because a failed
 // model's attempts still cost what they cost. Why each later model did not
 // run is kept in the tail, after the reported model's own.
-function mergeResults(
+// Also the credential fallback's merge (credential-fallback.ts), which passes
+// no `modelAttempts` for a step with one model: the result then carries none,
+// as a one-model step never does.
+export function mergeResults(
   results: readonly StepResult[],
-  modelAttempts: ModelAttempt[],
+  modelAttempts: ModelAttempt[] | undefined,
   attempts: number,
 ): StepResult {
   // The first model is always handed to `runOn` (a skip needs a refused
@@ -214,6 +237,7 @@ function mergeResults(
     usageV2: _lastUsage,
     reservations: _lastReservations,
     spendFenced: _lastFenced,
+    modelAttempts: _lastModels,
     ...outcome
   } = last;
   return {
@@ -234,6 +258,6 @@ function mergeResults(
     ...(usageV2 === undefined ? {} : { usageV2 }),
     ...(reservations.length === 0 ? {} : { reservations }),
     attempts,
-    modelAttempts,
+    ...(modelAttempts === undefined ? {} : { modelAttempts }),
   };
 }

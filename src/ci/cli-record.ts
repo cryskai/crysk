@@ -43,6 +43,7 @@ import {
   CLI_RECORD_FILE,
   type CliErrorClass,
   type CliRecord,
+  CREDENTIAL_FALLBACK_FILE,
   type ErrorParams,
   type HunterFailureRecord,
   knownFailureCredential,
@@ -215,6 +216,35 @@ export function recordResolveThreads(
   } catch (error) {
     process.stderr.write(
       `crysk: could not write the refused thread resolves: ${errnoCode(error)}\n`,
+    );
+  }
+}
+
+// The credential fallback writer (odd/tasks/claude-credential-fallback.md S7): reviewPr calls
+// it once its runner is disposed, with what ran on the fallback credential. The platform report
+// step reads the file back (readCredentialFallback). Kinds and step names only, never a value.
+// Never throws, and writes nothing outside action mode.
+export function recordCredentialFallback(
+  record: {
+    readonly from: string;
+    readonly to: string;
+    readonly cause: "quota_exhausted";
+    readonly steps: readonly string[];
+  },
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): void {
+  const dir = env.CRYSK_OUTCOME_DIR ?? "";
+  if (dir === "") return;
+  try {
+    writeRecordAtomically(
+      dir,
+      CREDENTIAL_FALLBACK_FILE,
+      `${JSON.stringify(record)}\n`,
+      NODE_FS,
+    );
+  } catch (error) {
+    process.stderr.write(
+      `crysk: could not write the credential fallback record: ${errnoCode(error)}\n`,
     );
   }
 }
