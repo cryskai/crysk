@@ -946,9 +946,10 @@ its roles, which counts as API. Without the split the whole estimate is compared
 month used up still skips any run that bills an API key, and a run with no API-billed role is never skipped.
 The skip comment and the step summary say when the API share was compared; they print no dollar figure.
 
-How a run bills is decided by the run itself. A run uses one Claude credential, the first one in
+How a run bills is decided by the run itself. A run starts on one Claude credential, the first one in
 `credentials.claude` that is set (default `["subscription", "api_key"]`, see
-[Configuration, Credentials](configuration.md#credentials)). A run on the subscription
+[Configuration, Credentials](configuration.md#credentials)), and moves to the next listed one only when it
+runs out of quota ([When the credential runs out](configuration.md#when-the-credential-runs-out)). A run on the subscription
 (`CRYSK_CLAUDE_OAUTH_TOKEN`) draws on quota rather than a per-token invoice. A metered run is one on the API
 key (`CRYSK_CLAUDE_API_KEY`) or on a model of an OpenCode provider whose `CRYSK_OPENCODE_*` secret is an API
 key, on any route the run resolves: any role or fallback of `models`, `--model`, a spec agent, a prompt's
@@ -966,9 +967,12 @@ the run emits a `::notice::` saying so. A metered route keeps `4000` lines / `50
 the workflow, or `max_changed_lines` / `max_changed_files` in `.crysk/config.json`, is honoured on
 either route, and `0` disables that limit.
 
-If **both** Claude credentials are set, the run uses the one `credentials.claude` puts first, and the
-other never reaches the Claude CLI. With the default order that is the subscription, so the review draws on
-quota and the platform's dollar limits do not skip it. **This is a billing change** for repositories that hold
+If **both** Claude credentials are set, the run starts on the one `credentials.claude` puts first, and the
+other reaches the Claude CLI only if the first runs out of quota. With the default order that is the
+subscription, so the review draws on quota and the platform's dollar limits do not skip it. When the
+subscription runs out mid-review, the rest of the review runs on the key, billed per token, but only if the
+pull request is within the size limits and the platform's dollar limits a run on the key would have had;
+otherwise the review stops as before. A `::warning::` names the step that moved. **This is a billing change** for repositories that hold
 both secrets: before `credentials.claude`, the Claude CLI preferred the key and the review billed per token.
 Put `api_key` first to keep that (`credentials: ${{ vars.CRYSK_CREDENTIALS }}`, with
 `CRYSK_CREDENTIALS` set to `{"claude": ["api_key", "subscription"]}`). The OpenCode auth file keeps the
@@ -1949,7 +1953,7 @@ that answers HTTP 401 is a rejected credential whatever its words.
 
 **Why:** the key is invalid, expired or revoked, and it is the Claude credential this run chose from credentials.claude
 
-The rejected secret is a per-token credential, `CRYSK_CLAUDE_API_KEY` in the action, `ANTHROPIC_API_KEY` locally (or `ANTHROPIC_AUTH_TOKEN` from an engine before `credentials.claude`). A run uses one Claude credential, the first one in `credentials.claude` that is set (see [Configuration, Credentials](configuration.md#credentials)), so the key ran because it came first or because the subscription was not set. Deleting the key is not needed to move the run to the subscription: the order decides.
+The rejected secret is a per-token credential, `CRYSK_CLAUDE_API_KEY` in the action, `ANTHROPIC_API_KEY` locally (or `ANTHROPIC_AUTH_TOKEN` from an engine before `credentials.claude`). A run starts on the first credential in `credentials.claude` that is set (see [Configuration, Credentials](configuration.md#credentials)), so the key ran because it came first or because the subscription was not set. A rejected key never moves the run to another credential. Deleting the key is not needed to move the run to the subscription: the order decides.
 
 **Fix:**
 
@@ -2443,7 +2447,7 @@ Every hunter of the run failed on the same limit, and all of them reported the s
 
 **Fix:**
 
-Add credit to the Anthropic account behind the API key (Claude Console → Plans & Billing), or run on the subscription: set CRYSK_CLAUDE_OAUTH_TOKEN and put subscription first in `credentials.claude` (the default order).
+Add credit to the Anthropic account behind the API key (Claude Console → Plans & Billing), or set CRYSK_CLAUDE_OAUTH_TOKEN and list subscription in `credentials.claude`: a run then moves to the subscription when the key runs out.
 
 Then ask for a new review:
 
@@ -2469,7 +2473,7 @@ gh pr comment {pr} --body "/crysk review"
 
 On a workflow set up before the rename, comment `/crysk review` instead.
 
-Or bill per token: set CRYSK_CLAUDE_API_KEY and put api_key first in `credentials.claude` (the default order uses the subscription while it is set):
+Or set an API key: with api_key listed in `credentials.claude` (the default order lists it), a run moves to the key when the subscription runs out, billed per token and only within the size and dollar limits of a review billed per token:
 
 ```bash
 gh secret set CRYSK_CLAUDE_API_KEY
