@@ -1002,13 +1002,18 @@ export async function reviewPr(
           // withCiWorkflowGroup's own finally, which wraps this whole block.
           progress.stop();
           await unregisterActiveRun(process.pid);
-          if (productionRuntime !== undefined) {
-            await productionRuntime.dispose();
-          }
-          if (fallbackRunner !== undefined) {
-            const switched = fallbackRunner.record();
-            if (switched !== undefined) recordCredentialFallback(switched);
-            await fallbackRunner.dispose();
+          // Each runtime is released even when the other's release throws,
+          // and the fallback is recorded either way.
+          try {
+            if (productionRuntime !== undefined) {
+              await productionRuntime.dispose();
+            }
+          } finally {
+            if (fallbackRunner !== undefined) {
+              const switched = fallbackRunner.record();
+              if (switched !== undefined) recordCredentialFallback(switched);
+              await fallbackRunner.dispose();
+            }
           }
         }
       });

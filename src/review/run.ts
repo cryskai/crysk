@@ -81,6 +81,10 @@ import {
 } from "../execution/admission";
 import { ConcurrencyLimiter } from "../execution/concurrency-limiter";
 import {
+  InMemorySpendLedger,
+  type SpendLedger,
+} from "../execution/spend-limiter";
+import {
   createProductionRuntime,
   type ProductionAdmissionContext,
   type ProductionRuntime,
@@ -658,6 +662,7 @@ async function buildFallbackRuntime(params: {
   credential: ClaudeFallbackCredential;
   signal: AbortSignal;
   attemptAdmissionGate: AttemptAdmissionGate | undefined;
+  spendLedger: SpendLedger;
 }): Promise<FallbackRuntime> {
   const gate =
     params.attemptAdmissionGate === undefined
@@ -714,6 +719,7 @@ async function buildFallbackRuntime(params: {
       : { freeModelProbe: admission.freeModelProbe }),
     mode: "production",
     signal: params.signal,
+    spendLedger: params.spendLedger,
     ...gate,
   });
   return { runner: runtime.runner, dispose: () => runtime.dispose() };
@@ -740,6 +746,8 @@ export async function prepareRunnerForRoute(params: {
   credentialFallback?: RunCredentialFallback;
 }): Promise<PreparedPipelineRunner> {
   const attemptAdmissionGate = admissionGateFor(params.maxConcurrentSteps);
+  // One ledger for the run, shared with a fallback runtime built later.
+  const spendLedger = new InMemorySpendLedger();
   const productionRuntime =
     params.routePlan === undefined || params.productionAdmission === undefined
       ? undefined
@@ -757,6 +765,7 @@ export async function prepareRunnerForRoute(params: {
             : { freeModelProbe: params.productionAdmission.freeModelProbe }),
           mode: "production",
           signal: params.ceilingController.signal,
+          spendLedger,
           // Absent when no cap is configured: the runtime then gets no gate,
           // exactly as before this key existed.
           ...(attemptAdmissionGate === undefined
@@ -790,6 +799,7 @@ export async function prepareRunnerForRoute(params: {
               credential: fallback.credential,
               signal: params.ceilingController.signal,
               attemptAdmissionGate,
+              spendLedger,
             }),
           cancelled: () => params.ceilingController.signal.aborted,
           ...(fallback.onSwitch === undefined

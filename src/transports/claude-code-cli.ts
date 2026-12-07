@@ -1164,7 +1164,14 @@ function claudeCliErrorCause(
   if (reason === "model_error" || reason === "malformed_tool_use_exhausted") {
     return "protocol_mismatch";
   }
-  if (USAGE_LIMIT_NO_STATUS.test(message)) return "quota_exhausted";
+  // A run that broke off mid-way leaves the model's own words in `result`, so
+  // they are no witness of the API's limit there.
+  const brokeOff =
+    reason === "aborted_streaming" ||
+    reason === "aborted_tools" ||
+    subtype === "error_during_execution";
+  if (!brokeOff && USAGE_LIMIT_NO_STATUS.test(message))
+    return "quota_exhausted";
   if (/overloaded|rate_limit_error|service unavailable/i.test(message)) {
     return "rate_limit";
   }

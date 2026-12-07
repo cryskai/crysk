@@ -140,7 +140,11 @@ export async function runWithFallback(
       ...(index === 0 && step.routeKey !== undefined
         ? { routeKey: step.routeKey }
         : {}),
-      ...(attemptsSoFar === 0 ? {} : { attemptOffset: attemptsSoFar }),
+      // After the step's own base: a step rerun on another credential numbers
+      // its attempts after the ones already spent.
+      ...((step.attemptOffset ?? 0) + attemptsSoFar === 0
+        ? {}
+        : { attemptOffset: (step.attemptOffset ?? 0) + attemptsSoFar }),
       // A fallback's request names its own model (attempt evidence records
       // it beside the route); the first keeps the caller's.
       ...(index === 0 ? {} : { model: route.modelSnapshot || step.model }),

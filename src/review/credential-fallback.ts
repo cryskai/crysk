@@ -94,8 +94,14 @@ export function credentialRefusedLine(
 
 // Whether a step runs on Claude: its first route does, or it has no route (the
 // legacy no-plan runner is the Claude CLI).
+// Any of its models, not only the first: a step that lists Claude after
+// another model would otherwise run that model on the primary, reach the spent
+// credential, and run it again on the fallback.
 function runsOnClaude(step: StepSpec): boolean {
-  return step.route === undefined || step.route.backend === "claude-code";
+  if (step.route === undefined) return true;
+  return [step.route, ...(step.fallbackRoutes ?? [])].some(
+    (route) => route.backend === "claude-code",
+  );
 }
 
 // Whether the step failed because its Claude credential is out of quota: the

@@ -459,10 +459,14 @@ export async function review(options: CliOptions): Promise<number> {
     // loop alive and hangs process exit on the error path.
     progress.stop();
     await unregisterActiveRun(process.pid);
-    if (productionRuntime !== undefined) {
-      await productionRuntime.dispose();
+    // Each runtime is released even when the other's release throws.
+    try {
+      if (productionRuntime !== undefined) {
+        await productionRuntime.dispose();
+      }
+    } finally {
+      if (fallbackRunner !== undefined) await fallbackRunner.dispose();
     }
-    if (fallbackRunner !== undefined) await fallbackRunner.dispose();
   }
   const wallMs = Math.round(performance.now() - started);
 
