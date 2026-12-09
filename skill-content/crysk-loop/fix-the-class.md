@@ -11,7 +11,7 @@ site. Each one costs another review round, or ships unverified once the reviews 
    `head` from `crysk status`, covers unpushed commits and the working tree. If you cannot get the pull
    request's diff, say so in the reply with `Class: <the rule>. Not swept: <why>.` and do not claim a sweep. Search by shape (the same call, field,
    guard, state change or fallback), not only by the identifier the finding named. Fix every instance this
-   pull request introduced in the same push, each with a test that fails without its fix.
+   pull request introduced in the same push.
 3. **Re-read your own fix as the next reviewer will.** The next round hunts the code you just wrote: new
    branches, early returns, fallbacks, and every caller that now sees a different value. Check each against
    the same class before you push.

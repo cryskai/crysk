@@ -1,7 +1,8 @@
 # Crysk review loop
 
 Answer the findings Crysk posted on a pull request you authored, until the review loop closes or a
-stop rule hands it to a person. This playbook is written for pull requests reviewed by CI or by the
+stop rule hands it to a person. The goal is a green pull request: the `crysk` gate and every other check
+on the head (tests, lint, build) passing. This playbook is written for pull requests reviewed by CI or by the
 Crysk platform. Every step works from the pull request alone: nothing has to be downloaded.
 
 The bottleneck of coding with AI is the review. If only a person can answer one, that person is the
@@ -42,7 +43,7 @@ npx -y crysk@0.13.3 <command> ...
   lists in `ci_trusted_actors` on its default branch, so a marker a person typed changes nothing.
 - Push only to the pull request's own branch. Never force-push, never merge the pull request, never
   push to the default branch or the integration branch the repository declares.
-- Never post `/crysk override`. It belongs to a maintainer.
+- Post `/crysk override` only when the user tells you to for this pull request. Never decide it yourself.
 
 ## You own the judgment
 
@@ -130,11 +131,11 @@ diverged, and rewriting history is not yours to do.
 | `done` | `review_passed` | auto | Go to "Closing". |
 | `done` | `green_fixes_unverified` | auto | Go to "Closing", and say no review verified the fixes. |
 | `done` | `nothing_to_review` | auto | Go to "Closing". Every changed file is excluded from review. |
-| `done` | `override_active` | auto | Go to "Closing", and say a maintainer overrode the gate. |
+| `done` | `override_active` | auto | Go to "Closing", and say the gate was overridden. |
 
 **ask** means: stop the loop, tell the user what the gate says, what the choices are and what you
 recommend, and wait. Resume when they answer. If they approve a review, you post `/crysk review`. If
-they choose to accept the state, a maintainer posts `/crysk override`.
+they choose to accept the state, you post `/crysk override`.
 
 ### Nothing to push
 
@@ -150,7 +151,7 @@ Go through the live blocking findings:
 - `dismissed` with `ci_verdict: "rejected"`: read the ruling. If it exposes a real defect, fix, commit
   and push. If you still hold it is wrong, do not repost the argument: **stop** and report it.
 - `deferred` or `misclassified`: these never leave the gate's count. **Stop**: accepting one unfixed is
-  a maintainer's decision.
+  the user's decision.
 - `dismissed` on an old top-level finding comment: no adjudicator can rule on it. **Stop**.
 
 Never edit code just to turn the gate green. A contrived finding is answered, not appeased.
@@ -164,7 +165,11 @@ your last push or command. Before you say it:
    are never owed a reply, so `done` does not mean they were answered. Fix the real ones and answer
    them by `R###`. Name in your report any you leave unanswered.
 2. If `report.head` is not `head`, some commits were never reviewed: follow `gate-rules.md`.
-3. Report the result. Merging is the user's.
+3. Run `gh pr checks <n>`. A failing check is part of the loop: read its log, fix the cause, push, and
+   go back to step 1. If it fails for a reason outside the pull request (a runner outage, a missing
+   secret), do not work around it: stop and report it. The pull request is ready only when every check
+   is green.
+4. Report the result. Merging is the user's.
 
 ## Commands you may post
 
@@ -179,7 +184,7 @@ forced-run rules below stop you.
 | `/crysk review` | As the table says. A forced review bypasses the size, cost and admission limits, so never use it to get past one without the user's yes. |
 | `/crysk recheck` | Only on `recheck`. Refused on pull requests from forks. |
 | `/crysk stop` | **Only when `gate.state` is `success`**, before a push that needs no review (see "Save the next review"). On any other state, do not post it: tell the user. `gate-rules.md` has why. |
-| `/crysk override` | Never. |
+| `/crysk override` | Only when the user tells you to for this pull request. Post it alone: the first line must be exactly the command. |
 
 **Forced runs.** `/crysk review` and `/crysk recheck` each start a full paid review. Before posting one:
 
@@ -223,7 +228,7 @@ Handle every finding with `needs_reply: true` in one pass, then push once.
    fix the class, not only the site (details in `fix-the-class.md`):
    - Name the class in one sentence: the rule the finding showed broken, not the line.
    - Sweep the whole pull request for it by shape (`gh pr diff <n>` plus your unpushed changes), and fix
-     every instance this pull request introduced, each with a test that fails without its fix.
+     every instance this pull request introduced.
    - Re-read your own fix as the next reviewer will: new branches, fallbacks, and every caller that now
      sees a different value.
    - End the reply with the sweep line, `Class: <the rule>. Swept <N> sites, fixed <M>.` If you could not

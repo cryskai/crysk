@@ -7,7 +7,7 @@ the `crysk-loop` skill. Everything here that sends a comment needs `gh`, authent
 
 - **Retrying a failed review, or asking for one that never ran:** you may post `/crysk review`.
 - **Forcing a review past a size or cost limit:** ask the user first. It bypasses the limit and spends money.
-- **`/crysk override`:** never post it. Tell a maintainer what it would accept, and let them decide.
+- **`/crysk override`:** tell the user what it would accept and let them decide. Post it only when they tell you to.
 - **`/crysk stop`:** only when the gate is already green. On a red gate, tell the user: a stop can turn answered findings
   green with no review having checked the fixes.
 
@@ -22,7 +22,7 @@ write access. `/crysk` is the only spelling.
 | `/crysk review --full` | The same, re-discovering the whole pull request. Use it when an earlier review of this head was hollow and re-runs say "No changes to discover". |
 | `/crysk recheck` | `/crysk review` plus the CI adjudicator ruling on pending dismissals, at most 5 per run. Refused on forks. |
 | `/crysk stop` | Automatic reviews are skipped from the next push until a `/crysk review` or `/crysk recheck`. Starts no run. |
-| `/crysk override` | A maintainer turns the gate green on that head with no review. Same-repository pull requests only. |
+| `/crysk override` | Someone with write access turns the gate green on that head with no review. Same-repository pull requests only. |
 
 - Do not run `crysk review --force` locally when the review belongs in CI. `gh run rerun` on a skipped run re-evaluates the
   limits and does not force.
@@ -49,7 +49,7 @@ that still requires the old `pr-hero` status must move to `crysk`.
 | `crysk: review partial again` | The retry failed the same way. Fix those hunters' model or credential, or tell a maintainer. |
 | `CRYSK-CANCELLED` | The run was cancelled. `/crysk review` reviews the head. |
 | Blocking findings answered `dismissed`, gate still red | `/crysk recheck`. After `upheld`, `/crysk review` stops counting them. `deferred` and `misclassified` never clear the gate. |
-| Blocking findings the team accepts | Tell a maintainer: only `/crysk override` accepts them. |
+| Blocking findings the team accepts | Tell the user: only `/crysk override` accepts them. Post it if they tell you to. |
 
 ## Error codes
 

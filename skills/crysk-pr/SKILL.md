@@ -10,16 +10,7 @@ metadata:
 
 # Crysk pull requests
 
-## Before Step 0 — Does this repository use Crysk?
-
-Check first, and run no `npx` command until you know. The repository uses Crysk when any of these exists, in the checkout or on its default branch: a file under `.github/workflows/` that names `cryskai/crysk` or `juanmaagd/pr-hero`, a `.crysk/` folder, or a `.prhero/` folder.
-
-```bash
-grep -lE 'cryskai/crysk|juanmaagd/pr-hero' .github/workflows/* 2>/dev/null; ls -d .crysk .prhero 2>/dev/null
-base=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) && git grep -lE 'cryskai/crysk|juanmaagd/pr-hero' "$base" -- .github/workflows; git ls-tree --name-only "$base" .crysk .prhero 2>/dev/null
-```
-
-If nothing turns up and the user has not said the repository uses Crysk, this skill does not apply: open the pull request the way the repository normally does, and stop reading here.
+If this repository does not use Crysk, this skill does not apply: open the pull request the way the repository normally does.
 
 ## Step 0 — Load the playbook
 

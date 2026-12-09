@@ -17,7 +17,7 @@ budget (`ci_max_attempts`) used up, or `manual_only`. The head then inherits the
   instead (`reason_code=manual_review_hold`). No later push is reviewed on its own, so a person chooses.
 
 `deferred` and `misclassified` never leave the count. They name something real, so the gate stays red until a
-fix or a maintainer's override.
+fix or an override the user approves.
 
 Size and cost limits are different: they skip the review (`reason_code=review_skipped`). The gate turns red,
 or stays absent in advisory mode, where status reads the skip from Crysk's notice on the pull request, which
@@ -30,20 +30,21 @@ choices, with your recommendation:
 
 | Situation | Choices |
 |---|---|
-| `reason_code=review_skipped` | Force a review with `/crysk review`, reduce the pull request, or a maintainer overrides. For a cost limit, the limit itself is a setting in the Crysk dashboard. |
-| `reason_code=manual_review_hold` | `/crysk review` to verify the head, or a maintainer's `/crysk override` to merge it unverified. |
-| `reason_code=carried_red_all_answered` | `/crysk review` to verify this head, or a maintainer's override. |
-| `reason_code=carried_red_findings_open` | Answer or fix what is open, `/crysk review` to verify this head, or a maintainer's override. |
-| `reason_code=carried_partial_all_answered` | `/crysk review` to retry the partial review, or a maintainer's override. |
-| `reason_code=review_needs_trigger` | `/crysk review`, or a maintainer's override. |
+| `reason_code=review_skipped` | Force a review with `/crysk review`, reduce the pull request, or the user approves an override. For a cost limit, the limit itself is a setting in the Crysk dashboard. |
+| `reason_code=manual_review_hold` | `/crysk review` to verify the head, or `/crysk override`, with the user's yes, to merge it unverified. |
+| `reason_code=carried_red_all_answered` | `/crysk review` to verify this head, or an override with the user's yes. |
+| `reason_code=carried_red_findings_open` | Answer or fix what is open, `/crysk review` to verify this head, or an override with the user's yes. |
+| `reason_code=carried_partial_all_answered` | `/crysk review` to retry the partial review, or an override with the user's yes. |
+| `reason_code=review_needs_trigger` | `/crysk review`, or an override with the user's yes. |
 
 Recommend a review when the unreviewed delta holds new business logic, state or concurrency changes, auth,
 security or isolation edits, or a non-trivial refactor. Name the files. If the delta only applies
 straightforward fixes for findings already answered, say another review is unlikely to add anything.
 
-## When a maintainer's override is the right thing to request
+## When an override is the right thing to propose
 
-`/crysk override` is never yours to post. Ask a maintainer for it only when:
+You post `/crysk override` only when the user tells you to for this pull request; never decide it yourself.
+Propose it only when:
 
 - a `deferred` or `misclassified` finding should merge unfixed;
 - a contrived finding survives a rejected or inconclusive adjudication, and you have said why you consider it
@@ -51,7 +52,7 @@ straightforward fixes for findings already answered, say another review is unlik
 - a partial review keeps failing on the same reviewers and their route cannot be fixed;
 - the gate holds the head for a manual review and the delta does not justify another paid review.
 
-Do not ask for it because reviews ran out while findings are still unanswered: answer them. If the review
+Do not propose it because reviews ran out while findings are still unanswered: answer them. If the review
 itself is broken (every hunter failing, a credential or quota problem), report the failure. An override there
 would hide it.
 
@@ -90,8 +91,8 @@ it creates a push, another review of an even smaller delta, and a spiral of defe
 - If the claim needs an impossible precondition, contradicts an intended invariant or is already guarded,
   answer `dismissed` with cited code and let `/crysk recheck` rule, with no code change and no push.
 - If it is true but trivial, pre-existing or inflated to blocking, answer `misclassified` or `deferred`.
-- When only such findings remain, stop and list each with one line on why, and tell the user what a
-  maintainer would need to decide.
+- When only such findings remain, stop and list each with one line on why, and tell the user what they
+  would need to decide.
 
 ## Flawed design
 
