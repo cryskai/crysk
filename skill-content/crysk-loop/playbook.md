@@ -303,8 +303,9 @@ rows marked **ask** or **stop** above:
 5. The checkout cannot match the pull request, or the pull request is closed or merged.
 6. Your replies do not count, a finding has no `R###` id, or you cannot spawn an isolated adjudicator.
 7. A `deferred`, `misclassified` or still-disputed finding is all that keeps the gate red.
+8. A check fails for a reason outside the pull request, such as a runner outage or a missing secret.
 
-When you stop, say what is blocking, what you tried, and the exact decision you need. Never merge,
-force-push or post `/crysk override` to get past a stop.
+When you stop, say what is blocking, what you tried, and the exact decision you need. Never merge or
+force-push to get past a stop, and post `/crysk override` only when the user tells you to.
 
 More detail for people: [Let your agent fix findings](https://crysk.dev/docs/reviews/agent-fixes/).
