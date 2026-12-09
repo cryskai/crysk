@@ -65,6 +65,7 @@ const MIGRATED_DOMAINS: MigratedDomain[] = [
       "crysk-secrets",
       "force-comment",
       "gates",
+      "loop-policy",
       "outcome",
       "override",
       "platform",
