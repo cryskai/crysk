@@ -266,9 +266,9 @@ describe("parsePlatformLimits", () => {
 });
 
 describe("platform.ts runs before `bun install`", () => {
-  // ./platform-limits is the one non-builtin: it imports nothing itself, so the
+  // ./platform-limits and ./loop-policy import nothing themselves, so the
   // connect step still loads before `bun install` (as trigger.ts does ../brand).
-  test("it imports only runtime builtins, plus the import-free ./platform-limits and profile registry", () => {
+  test("it imports only runtime builtins, plus the import-free ./platform-limits, ./loop-policy and profile registry", () => {
     const source = readFileSync(path.join(SRC_CI, "platform.ts"), "utf-8");
     const specifiers = [
       ...source.matchAll(/^\s*import\s[^;]*?from\s+"([^"]+)"/gms),
@@ -276,12 +276,14 @@ describe("platform.ts runs before `bun install`", () => {
     expect(specifiers.length).toBeGreaterThan(0);
     for (const specifier of specifiers) {
       expect(specifier).toMatch(
-        /^(node:|bun$|bun:|\.\/platform-limits$|\.\.\/model\/profiles$|\.\.\/brand$)/,
+        /^(node:|bun$|bun:|\.\/platform-limits$|\.\/loop-policy$|\.\.\/model\/profiles$|\.\.\/brand$)/,
       );
     }
-    expect(
-      readFileSync(path.join(SRC_CI, "platform-limits.ts"), "utf-8"),
-    ).not.toMatch(/^\s*import\b/m);
+    for (const file of ["platform-limits.ts", "loop-policy.ts"]) {
+      expect(readFileSync(path.join(SRC_CI, file), "utf-8")).not.toMatch(
+        /^\s*import\b/m,
+      );
+    }
     // The profile registry's only value imports are its own profile modules,
     // which import types alone (profile-registry.test.ts).
     const registry = readFileSync(

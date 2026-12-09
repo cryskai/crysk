@@ -420,6 +420,10 @@ runs:
         # estimate. Empty in a standalone run, a forced run (`/crysk review`) or
         # an older platform; the CI limits gate then skips nothing.
         CRYSK_PLATFORM_LIMITS: ${{ steps.platform.outputs.limits }}
+        # The repository's loop policy from the platform (src/ci/loop-policy.ts), stamped in the
+        # summary for `crysk status`. Empty in a standalone run or with an older platform: nothing
+        # is stamped and the agent asks.
+        CRYSK_PLATFORM_LOOP_POLICY: ${{ steps.platform.outputs.loop-policy }}
         # Whether the connect step ran: a skip comment on a platform repository
         # names only what applies there (`/crysk review`, the dashboard).
         CRYSK_PLATFORM_CONNECTED: ${{ steps.platform.outputs.github-token != '' }}
