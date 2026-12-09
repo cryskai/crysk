@@ -11,6 +11,7 @@ import {
   SKIP_COVERAGE_COMMENT_MARKER,
   SKIP_SIZE_COMMENT_MARKER,
 } from "#ci/gates";
+import { type LoopPolicy, parseLoopPolicy } from "#ci/loop-policy";
 import { OUTCOME_MARKER_PREFIX } from "#ci/outcome";
 import { OVERRIDE_DESCRIPTION_PREFIX } from "#ci/override";
 import { renderCiAdmissionBlock } from "#ci/review-admission";
@@ -19,8 +20,12 @@ import {
   NOTHING_TO_REVIEW_DESCRIPTION,
 } from "#pr/admission";
 import {
+  AUTO_OVERRIDE_REASON_CODES,
+  AUTO_REVIEW_REASON_CODES,
   buildPrStatus,
+  loopPolicyAllows,
   PR_STATUS_REASON_CODES,
+  type PrStatusFinding,
   type PrStatusInput,
   type PrStatusReviewComment,
   renderPrStatusLines,
@@ -3467,6 +3472,211 @@ describe("buildPrStatus — the engine version that wrote the summary", () => {
     );
     expect(withVersion.next_action).toBe(without.next_action);
     expect(withVersion.reason).toBe(without.reason);
+  });
+});
+
+describe("buildPrStatus — the loop policy", () => {
+  const POLICY_WIRE = {
+    override_allowed: true,
+    agent_override: "auto",
+    agent_force_review: "auto",
+    forced_review_limit: 3,
+  };
+  function stampedPolicy(user: string) {
+    return input({
+      issueComments: [
+        {
+          id: 1,
+          user,
+          body: `${summary(CURRENT)}\n${renderCiAdmissionBlock(CURRENT, { blocking: 0, advisory: 0 }, 1, "0.10.0", parseLoopPolicy(POLICY_WIRE))}`,
+        },
+      ],
+    });
+  }
+
+  test("reads the policy from a bot's summary", () => {
+    const { policy } = buildPrStatus(stampedPolicy("crysk[bot]"));
+    expect(policy.source).toBe("summary");
+    expect(policy.agent_override).toBe("auto");
+    expect(policy.forced_review_limit).toBe(3);
+  });
+
+  // Same trust rule as the engine version: a person's summary never sets what the agent may do.
+  test("ignores the policy on a summary a person posted", () => {
+    const { policy } = buildPrStatus(stampedPolicy("someone"));
+    expect(policy.source).toBe("default");
+    expect(policy.agent_override).toBe("ask");
+    expect(policy.allows).toEqual({ override: false, review: false });
+  });
+
+  // A person's account the repository lists in ci_trusted_actors has its summary read, but the policy
+  // grants permissions, so it is read from a bot's summary only, never from a person's account.
+  test("ignores the policy on a trusted person account's summary", () => {
+    const status = buildPrStatus({
+      ...stampedPolicy("review-account"),
+      trustedActors: new Set(["review-account"]),
+    });
+    expect(status.report.head).toBe(CURRENT);
+    expect(status.policy.source).toBe("default");
+    expect(status.policy.allows).toEqual({ override: false, review: false });
+  });
+
+  test("reports the default policy when no summary exists", () => {
+    expect(buildPrStatus(input()).policy.source).toBe("default");
+  });
+
+  test("counts every review command on the pull request", () => {
+    const status = buildPrStatus(
+      input({
+        issueComments: [
+          { id: 2, user: "dev", body: "/crysk review", created_at: at(5) },
+          { id: 3, user: "dev", body: "/crysk review", created_at: at(4) },
+        ],
+      }),
+    );
+    expect(status.policy.forced_reviews_on_pr).toBe(2);
+  });
+
+  test("prints a policy line only for a bot's summary", () => {
+    const withLine = renderPrStatusLines(
+      buildPrStatus(stampedPolicy("crysk[bot]")),
+    );
+    expect(withLine.some((line) => line.startsWith("policy:"))).toBe(true);
+    const without = renderPrStatusLines(buildPrStatus(input()));
+    expect(without.some((line) => line.startsWith("policy:"))).toBe(false);
+  });
+});
+
+describe("loopPolicyAllows", () => {
+  const ALL_AUTO: LoopPolicy = {
+    overrideAllowed: true,
+    agentOverride: "auto",
+    agentForceReview: "auto",
+    forcedReviewLimit: 3,
+  };
+  const CLOSED_ROWS = [
+    "review_skipped",
+    "blocking_answered_still_open",
+    "red_without_live_finding",
+    "partial_review_repeated",
+  ] as const;
+
+  function policyFinding(
+    overrides: Partial<PrStatusFinding> = {},
+  ): PrStatusFinding {
+    return {
+      id: "F001",
+      path: "src/a.ts",
+      line: 10,
+      head: CURRENT,
+      comment_id: 1,
+      channel: "inline",
+      severity: "CRITICAL",
+      tier: "blocking",
+      blocking: true,
+      live_on_head: true,
+      triage: null,
+      ci_verdict: null,
+      needs_reply: false,
+      inconclusive_heads: 0,
+      claim: CLAIM,
+      locs: ["src/a.ts:10"],
+      claim_matches_comment: true,
+      claim_head: CURRENT,
+      ...overrides,
+    };
+  }
+  const triageOf = (tag: TriageTag) => ({
+    tag,
+    verdict: null,
+    actor: "agent" as const,
+    head: CURRENT,
+  });
+  // The override read on the one row the policy can unlock, with a single finding.
+  const overrideWith = (
+    finding: Partial<PrStatusFinding>,
+    policy: LoopPolicy = ALL_AUTO,
+  ) =>
+    loopPolicyAllows({
+      policy,
+      reasonCode: "carried_red_all_answered",
+      findings: [policyFinding(finding)],
+      forcedReviewsOnPr: 0,
+    }).override;
+
+  test("grants each row exactly as the two lists say, on an all-auto policy", () => {
+    for (const code of PR_STATUS_REASON_CODES) {
+      const allows = loopPolicyAllows({
+        policy: ALL_AUTO,
+        reasonCode: code,
+        findings: [],
+        forcedReviewsOnPr: 0,
+      });
+      expect(allows.override).toBe(AUTO_OVERRIDE_REASON_CODES.includes(code));
+      expect(allows.review).toBe(AUTO_REVIEW_REASON_CODES.includes(code));
+    }
+  });
+
+  test("never grants a limit skip, an unfixed accepted finding, or a stop row", () => {
+    for (const code of CLOSED_ROWS) {
+      expect(
+        loopPolicyAllows({
+          policy: ALL_AUTO,
+          reasonCode: code,
+          findings: [],
+          forcedReviewsOnPr: 0,
+        }),
+      ).toEqual({ override: false, review: false });
+    }
+  });
+
+  test("an applied fix settles a live blocking finding", () => {
+    expect(overrideWith({ triage: triageOf("applied") })).toBe(true);
+  });
+
+  test("a dismissal counts only when the CI adjudicator upheld it", () => {
+    expect(overrideWith({ triage: triageOf("dismissed") })).toBe(false);
+    expect(
+      overrideWith({ triage: triageOf("dismissed"), ci_verdict: "upheld" }),
+    ).toBe(true);
+  });
+
+  test("a deferral or a misclassification never settles it", () => {
+    expect(overrideWith({ triage: triageOf("deferred") })).toBe(false);
+    expect(overrideWith({ triage: triageOf("misclassified") })).toBe(false);
+  });
+
+  test("a reply still owed blocks even an applied fix", () => {
+    expect(
+      overrideWith({ triage: triageOf("applied"), needs_reply: true }),
+    ).toBe(false);
+  });
+
+  test("a finding not live on this head is not counted", () => {
+    expect(
+      overrideWith({ triage: triageOf("deferred"), live_on_head: false }),
+    ).toBe(true);
+  });
+
+  test("an override the repository turned off is never granted", () => {
+    expect(
+      overrideWith(
+        { triage: triageOf("applied") },
+        { ...ALL_AUTO, overrideAllowed: false },
+      ),
+    ).toBe(false);
+  });
+
+  test("the forced-review limit caps the review grant", () => {
+    const reviewAt = (forcedReviewsOnPr: number) =>
+      loopPolicyAllows({
+        policy: ALL_AUTO,
+        reasonCode: "carried_red_all_answered",
+        findings: [],
+        forcedReviewsOnPr,
+      }).review;
+    expect(reviewAt(3)).toBe(false);
+    expect(reviewAt(2)).toBe(true);
   });
 });
 
