@@ -615,6 +615,11 @@ gate situations: a forced review past a size or cost limit, a finding accepted u
 `misclassified`) and a review that keeps failing are never left to the agent. A standalone repository, or
 one whose summary predates the policy, reads the defaults, where the agent asks.
 
+Only the two platform checks are enforced: a refused override and the forced-review cap. The two agent
+settings are advice to the agent, not a control: it comments as its user, and anyone with write access
+can edit the summary the policy is read from. A change in the dashboard reaches an open pull request with
+its next posted review, so turning "auto" off does not stop an agent already working on one until then.
+
 ### Review configuration
 
 Review settings live on the Crysk platform. The exchange reply carries them as

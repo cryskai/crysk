@@ -501,7 +501,10 @@ export function loopPolicyAllows(input: {
     (f) =>
       !(f.blocking && f.live_on_head) ||
       (!f.needs_reply &&
-        (f.triage?.tag === "applied" || f.ci_verdict === "upheld")),
+        (f.triage?.tag === "applied" ||
+          // The gate's own rule (upheldDismissal): a ruling counts only on a reply that is still a
+          // dismissal, since an edited reply keeps its id and the ruling with it.
+          (f.triage?.tag === "dismissed" && f.ci_verdict === "upheld"))),
   );
   return {
     override:

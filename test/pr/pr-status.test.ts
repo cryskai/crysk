@@ -3521,6 +3521,29 @@ describe("buildPrStatus — the loop policy", () => {
     expect(status.policy.allows).toEqual({ override: false, review: false });
   });
 
+  // End to end: a bot's stamped summary, a real gate and the decision status takes from them.
+  test("allows both on a manual-review hold when the bot's summary says auto", () => {
+    const hold = [
+      gate(
+        "pending",
+        "crysk: waiting for a manual review (review budget for this PR is used up); carried from aaaaaaa — /crysk review or /crysk override",
+      ),
+    ];
+    const status = buildPrStatus({
+      ...stampedPolicy("crysk[bot]"),
+      statuses: hold,
+    });
+    expect(status.reason_code).toBe("manual_review_hold");
+    expect(status.policy.allows).toEqual({ override: true, review: true });
+    const byPerson = buildPrStatus({
+      ...stampedPolicy("review-account"),
+      trustedActors: new Set(["review-account"]),
+      statuses: hold,
+    });
+    expect(byPerson.reason_code).toBe("manual_review_hold");
+    expect(byPerson.policy.allows).toEqual({ override: false, review: false });
+  });
+
   test("reports the default policy when no summary exists", () => {
     expect(buildPrStatus(input()).policy.source).toBe("default");
   });
@@ -3644,6 +3667,16 @@ describe("loopPolicyAllows", () => {
   test("a deferral or a misclassification never settles it", () => {
     expect(overrideWith({ triage: triageOf("deferred") })).toBe(false);
     expect(overrideWith({ triage: triageOf("misclassified") })).toBe(false);
+  });
+
+  // An edited reply keeps its comment id, so a ruling given on a dismissal stays attached after the
+  // reply is rewritten as a deferral. Only a reply that is still a dismissal is settled by it.
+  test("an upheld ruling settles only a reply that is still a dismissal", () => {
+    for (const tag of ["deferred", "misclassified"] as const) {
+      expect(
+        overrideWith({ triage: triageOf(tag), ci_verdict: "upheld" }),
+      ).toBe(false);
+    }
   });
 
   test("a reply still owed blocks even an applied fix", () => {
