@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The Crysk dashboard can let the review-loop agent override or force a review without asking.** On a platform repository, `crysk status --json` now reports the repository's loop policy in `policy`, with `policy.allows.override` and `policy.allows.review` computed for the current head, and the `crysk-loop` playbook acts on a row it would otherwise ask about when one of them is `true`. Only a closed list of situations qualifies: an override needs every live blocking finding fixed or its dismissal upheld by the CI adjudicator, and a size or cost limit, an unfixed `deferred` or `misclassified` finding, or a review that keeps failing still goes to the user. An override the agent posts this way carries a second line naming the policy. Repositories without a policy, and summaries written before this version, keep today's behaviour: the agent asks. See [Loop policy](docs/github-actions.md#platform-commands).
+
 ## [0.13.3] - 2026-12-07
 
 ### Changed

@@ -7,7 +7,7 @@ the `crysk-loop` skill. Everything here that sends a comment needs `gh`, authent
 
 - **Retrying a failed review, or asking for one that never ran:** you may post `/crysk review`.
 - **Forcing a review past a size or cost limit:** ask the user first. It bypasses the limit and spends money.
-- **`/crysk override`:** tell the user what it would accept and let them decide. Post it only when they tell you to.
+- **`/crysk override`:** tell the user what it would accept and let them decide. Post it only when they tell you to, or when `crysk status --json` reports `policy.allows.override` as `true` (the repository's loop policy, set in the Crysk dashboard).
 - **`/crysk stop`:** only when the gate is already green. On a red gate, tell the user: a stop can turn answered findings
   green with no review having checked the fixes.
 

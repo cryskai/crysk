@@ -43,8 +43,9 @@ straightforward fixes for findings already answered, say another review is unlik
 
 ## When an override is the right thing to propose
 
-You post `/crysk override` only when the user tells you to for this pull request; never decide it yourself.
-Propose it only when:
+You post `/crysk override` only when the user tells you to for this pull request, or when `crysk status
+--json` reports `policy.allows.override` as `true` (the playbook's "Loop policy"); never decide it otherwise.
+When the user has not told you to, propose it on an **ask** row only when:
 
 - a `deferred` or `misclassified` finding should merge unfixed;
 - a contrived finding survives a rejected or inconclusive adjudication, and you have said why you consider it

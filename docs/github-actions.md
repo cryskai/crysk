@@ -603,6 +603,18 @@ The command reaches the run in the platform's token-exchange answer (`command`, 
 and head), never as a dispatch input: anyone with write access can dispatch the workflow by hand with any
 inputs. A dispatch without it is an ordinary review.
 
+**Loop policy.** The dashboard lets an organization, or one repository, choose whether `/crysk override` is
+allowed at all, and whether the review-loop agent may override or force a review without asking its user
+first. With overrides turned off, the platform refuses the comment with 👎 and dispatches nothing. With
+forced reviews left to the agent, the platform also caps the forced reviews one pull request may start,
+for everyone who comments, since an agent's comment cannot be told from its user's. The token-exchange
+answer carries the policy (`loop_policy`), the run writes it into the summary comment's admission block,
+and `crysk status --json` reads it from a bot's summary only and reports `policy.allows.override` and
+`policy.allows.review` for the current head. Those two are computed by the engine from a closed list of
+gate situations: a forced review past a size or cost limit, a finding accepted unfixed (`deferred` or
+`misclassified`) and a review that keeps failing are never left to the agent. A standalone repository, or
+one whose summary predates the policy, reads the defaults, where the agent asks.
+
 ### Review configuration
 
 Review settings live on the Crysk platform. The exchange reply carries them as
