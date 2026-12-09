@@ -452,6 +452,10 @@ describe("what the skills tell an agent to load or run", () => {
     join(ROOT, "skill-content/crysk-loop/playbook.md"),
     "utf8",
   );
+  const gateRules = readFileSync(
+    join(ROOT, "skill-content/crysk-loop/gate-rules.md"),
+    "utf8",
+  );
 
   test("ci-operations names companion files by the path the loader serves", () => {
     const named = [...ciOperations.matchAll(/`([\w./-]*ci-[\w-]+\.md)`/g)].map(
@@ -502,6 +506,9 @@ describe("what the skills tell an agent to load or run", () => {
     );
     expect(section).toContain("`policy.allows.review` is `true`");
     expect(section).toContain("`policy.allows.override` is `true`");
+    // The policy acts on the pick, never on whichever command happens to be allowed.
+    expect(section).toContain('"Review or override: pick one"');
+    expect(gateRules).toContain("## Review or override: pick one");
     expect(section).toContain("exactly `true`");
     expect(section).toContain("never permission");
     expect(section).toContain(

@@ -615,6 +615,13 @@ gate situations: a forced review past a size or cost limit, a finding accepted u
 `misclassified`) and a review that keeps failing are never left to the agent. A standalone repository, or
 one whose summary predates the policy, reads the defaults, where the agent asks.
 
+What the agent does with "auto" follows one rule (the loop skill's "Review or override: pick one"). It asks
+for a review when the unreviewed change holds new logic, state, concurrency, auth or security edits, a
+non-trivial refactor, code no finding asked for, or a fix it has not seen its test fail without. It
+overrides only when the change just fixes the findings the last review raised, each with a test that fails
+without the fix, and no blocking finding is open. When the rule picks a command the policy does not allow,
+the agent asks you; it never posts the other one because it is allowed.
+
 Only the two platform checks are enforced: a refused override and the forced-review cap. The two agent
 settings are advice to the agent, not a control: it comments as its user, and anyone with write access
 can edit the summary the policy is read from. A change in the dashboard reaches an open pull request only

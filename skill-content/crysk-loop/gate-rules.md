@@ -26,7 +26,7 @@ may come from an earlier push. A forced review bypasses them and spends money, s
 ## What to tell the user on an **ask** row
 
 State the gate's situation, what was and was not reviewed (`git diff <report.head>..<head> --stat`), and the
-choices, with your recommendation:
+choices, then recommend one of them by "Review or override: pick one" below:
 
 | Situation | Choices |
 |---|---|
@@ -37,9 +37,27 @@ choices, with your recommendation:
 | `reason_code=carried_partial_all_answered` | `/crysk review` to retry the partial review, or an override with the user's yes. |
 | `reason_code=review_needs_trigger` | `/crysk review`, or an override with the user's yes. |
 
-Recommend a review when the unreviewed delta holds new business logic, state or concurrency changes, auth,
-security or isolation edits, or a non-trivial refactor. Name the files. If the delta only applies
-straightforward fixes for findings already answered, say another review is unlikely to add anything.
+## Review or override: pick one
+
+A review is not owed on every push: it earns its cost when it can catch something. Recommend one choice and
+say why in a sentence; never hand the user both as equals. Read the unreviewed delta
+(`git diff <report.head>..<head>`).
+
+Pick a **review** when the delta holds any of these, and name the files:
+
+- new business logic, state or concurrency changes, auth, security or isolation edits, or a non-trivial
+  refactor;
+- code that no finding asked for;
+- a fix whose test you have not seen fail without it.
+
+Pick an **override** when all of these hold:
+
+- the delta only fixes findings the last review raised, each answered `applied`;
+- each fix has a test that fails without it: revert the fix, run the test, restore;
+- no blocking finding is open, `deferred` or `misclassified`. Those need the user's yes whatever the policy.
+
+Under the repository's loop policy this rule is what you act on, not a suggestion ("Loop policy" in the
+playbook). The user's own setting of the policy assumes you pick by it.
 
 ## When an override is the right thing to propose
 
@@ -51,7 +69,7 @@ When the user has not told you to, propose it on an **ask** row only when:
 - a contrived finding survives a rejected or inconclusive adjudication, and you have said why you consider it
   contrived;
 - a partial review keeps failing on the same reviewers and their route cannot be fixed;
-- the gate holds the head for a manual review and the delta does not justify another paid review.
+- the gate holds the head for a manual review and "Review or override: pick one" picks an override.
 
 Do not propose it because reviews ran out while findings are still unanswered: answer them. If the review
 itself is broken (every hunter failing, a credential or quota problem), report the failure. An override there
