@@ -624,10 +624,10 @@ the agent asks you; it never posts the other one because it is allowed.
 
 Only the two platform checks are enforced: a refused override and the forced-review cap. The two agent
 settings are advice to the agent, not a control: it comments as its user, and anyone with write access
-can edit the summary the policy is read from. A change in the dashboard reaches an open pull request only
-when a review posts its summary again, and on a held pull request (`manual_review_hold`) none may, so
-turning "auto" back to "ask" does not reach an agent already working on one. To stop overrides at once,
-turn overrides off: the platform refuses them from that moment, whoever comments.
+can edit the summary the policy is read from. A change in the dashboard reaches open pull requests through
+the platform, which rewrites the policy in the summary of each one it has reviewed, within a minute or so,
+and later on one with a review still running. To stop overrides at once, turn overrides off: the platform
+refuses them from that moment, whoever comments.
 
 ### Review configuration
 
