@@ -1,7 +1,8 @@
 # Crysk review loop
 
 Answer the findings Crysk posted on a pull request you authored, until the review loop closes or a
-stop rule hands it to a person. This playbook is written for pull requests reviewed by CI or by the
+stop rule hands it to a person. The goal is a green pull request: the `crysk` gate and every other check
+on the head (tests, lint, build) passing. This playbook is written for pull requests reviewed by CI or by the
 Crysk platform. Every step works from the pull request alone: nothing has to be downloaded.
 
 The bottleneck of coding with AI is the review. If only a person can answer one, that person is the
@@ -164,7 +165,11 @@ your last push or command. Before you say it:
    are never owed a reply, so `done` does not mean they were answered. Fix the real ones and answer
    them by `R###`. Name in your report any you leave unanswered.
 2. If `report.head` is not `head`, some commits were never reviewed: follow `gate-rules.md`.
-3. Report the result. Merging is the user's.
+3. Run `gh pr checks <n>`. A failing check is part of the loop: read its log, fix the cause, push, and
+   go back to step 1. If it fails for a reason outside the pull request (a runner outage, a missing
+   secret), do not work around it: stop and report it. The pull request is ready only when every check
+   is green.
+4. Report the result. Merging is the user's.
 
 ## Commands you may post
 
@@ -223,7 +228,7 @@ Handle every finding with `needs_reply: true` in one pass, then push once.
    fix the class, not only the site (details in `fix-the-class.md`):
    - Name the class in one sentence: the rule the finding showed broken, not the line.
    - Sweep the whole pull request for it by shape (`gh pr diff <n>` plus your unpushed changes), and fix
-     every instance this pull request introduced, each with a test that fails without its fix.
+     every instance this pull request introduced.
    - Re-read your own fix as the next reviewer will: new branches, fallbacks, and every caller that now
      sees a different value.
    - End the reply with the sweep line, `Class: <the rule>. Swept <N> sites, fixed <M>.` If you could not
