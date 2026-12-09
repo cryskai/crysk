@@ -27,6 +27,11 @@ import {
   countTerminalAttempts,
   PROVABLY_UNSPENT_STATUSES,
 } from "./admission-ledger";
+import {
+  type LoopPolicy,
+  loopPolicyWire,
+  parseLoopPolicy,
+} from "./loop-policy";
 import type { CiReviewPolicyMode } from "./review-policy";
 import {
   type DeltaRiskAssessment,
@@ -324,6 +329,8 @@ export interface ParsedCiAdmissionBlock {
   // The engine version that wrote the block. Absent on blocks written before
   // it was stamped, and on any value that is not a plain x.y.z.
   engine?: string;
+  // The repository's loop policy the run was given (loop-policy.ts). Absent on a standalone run, an older engine, or a malformed value.
+  policy?: LoopPolicy;
 }
 
 // WHY only a plain x.y.z: `crysk status` turns this value into the command an
@@ -368,15 +375,18 @@ export function renderCiAdmissionBlock(
   counts: { blocking: number; advisory: number },
   reviews: number,
   engineVersion?: string,
+  loopPolicy?: LoopPolicy,
 ): string {
   // WHY the version goes in the payload and not on the header line: released
   // readers match the header with an anchored regex, so an extra attribute
   // there would hide the block from them. They ignore unknown payload keys.
+  // The loop policy rides in the payload for the same reason.
   const payload = JSON.stringify({
     blocking: counts.blocking,
     advisory: counts.advisory,
     reviews,
     ...(isPlainEngineVersion(engineVersion) ? { engine: engineVersion } : {}),
+    ...(loopPolicy === undefined ? {} : { policy: loopPolicyWire(loopPolicy) }),
   });
   return (
     `${PR_CI_ADMISSION_PREFIX}v=1 head=${headSha} -->\n` +
@@ -422,12 +432,15 @@ export function parseCiAdmissionBlock(
     ) {
       return null;
     }
+    // A malformed policy drops only the policy, never the whole block.
+    const policy = parseLoopPolicy(row.policy);
     return {
       headSha: header[1],
       blocking,
       advisory,
       reviews,
       ...(isPlainEngineVersion(row.engine) ? { engine: row.engine } : {}),
+      ...(policy === undefined ? {} : { policy }),
     };
   } catch {
     return null;

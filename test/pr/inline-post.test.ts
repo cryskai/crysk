@@ -3331,7 +3331,10 @@ describe("postInlineFindings — the state block carries a re-review's fresh fin
 // The agent's skill loads the playbook of the engine that wrote the summary
 // (`crysk status` reads this version), so every posted summary carries it.
 describe("postInlineFindings — the engine version in the summary", () => {
-  async function postedAdmission(engine: FindingsDocument["engine"]) {
+  async function postedAdmission(
+    engine: FindingsDocument["engine"],
+    env?: Readonly<Record<string, string | undefined>>,
+  ) {
     const { spawnFn, calls } = makeFakeGh([
       ...emptyCommentScript(),
       { match: ["pulls/42/reviews"], response: { stdout: "" } },
@@ -3348,6 +3351,7 @@ describe("postInlineFindings — the engine version in the summary", () => {
       diffPatch: diffAddingLines("src/a.ts", 20),
       webUrl: undefined,
       spawnFn,
+      ...(env === undefined ? {} : { env }),
     });
     const bodies = summaryStdins(calls);
     expect(bodies.length).toBeGreaterThan(0);
@@ -3364,6 +3368,29 @@ describe("postInlineFindings — the engine version in the summary", () => {
     for (const block of blocks) {
       expect(block).not.toBeNull();
       expect(block?.engine).toBeUndefined();
+    }
+  });
+
+  test("stamps the platform's loop policy on every summary body", async () => {
+    const blocks = await postedAdmission(undefined, {
+      CRYSK_PLATFORM_LOOP_POLICY:
+        '{"override_allowed":true,"agent_override":"auto","agent_force_review":"auto","forced_review_limit":3}',
+    });
+    for (const block of blocks) {
+      expect(block?.policy).toEqual({
+        overrideAllowed: true,
+        agentOverride: "auto",
+        agentForceReview: "auto",
+        forcedReviewLimit: 3,
+      });
+    }
+  });
+
+  test("stamps no policy without one", async () => {
+    const blocks = await postedAdmission(undefined, {});
+    for (const block of blocks) {
+      expect(block).not.toBeNull();
+      expect(block?.policy).toBeUndefined();
     }
   });
 });
