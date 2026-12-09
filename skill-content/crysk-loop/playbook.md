@@ -42,7 +42,7 @@ npx -y crysk@0.13.3 <command> ...
   lists in `ci_trusted_actors` on its default branch, so a marker a person typed changes nothing.
 - Push only to the pull request's own branch. Never force-push, never merge the pull request, never
   push to the default branch or the integration branch the repository declares.
-- Never post `/crysk override`. It belongs to a maintainer.
+- Post `/crysk override` only when the user tells you to for this pull request. Never decide it yourself.
 
 ## You own the judgment
 
@@ -130,11 +130,11 @@ diverged, and rewriting history is not yours to do.
 | `done` | `review_passed` | auto | Go to "Closing". |
 | `done` | `green_fixes_unverified` | auto | Go to "Closing", and say no review verified the fixes. |
 | `done` | `nothing_to_review` | auto | Go to "Closing". Every changed file is excluded from review. |
-| `done` | `override_active` | auto | Go to "Closing", and say a maintainer overrode the gate. |
+| `done` | `override_active` | auto | Go to "Closing", and say the gate was overridden. |
 
 **ask** means: stop the loop, tell the user what the gate says, what the choices are and what you
 recommend, and wait. Resume when they answer. If they approve a review, you post `/crysk review`. If
-they choose to accept the state, a maintainer posts `/crysk override`.
+they choose to accept the state, you post `/crysk override`.
 
 ### Nothing to push
 
@@ -150,7 +150,7 @@ Go through the live blocking findings:
 - `dismissed` with `ci_verdict: "rejected"`: read the ruling. If it exposes a real defect, fix, commit
   and push. If you still hold it is wrong, do not repost the argument: **stop** and report it.
 - `deferred` or `misclassified`: these never leave the gate's count. **Stop**: accepting one unfixed is
-  a maintainer's decision.
+  the user's decision.
 - `dismissed` on an old top-level finding comment: no adjudicator can rule on it. **Stop**.
 
 Never edit code just to turn the gate green. A contrived finding is answered, not appeased.
@@ -179,7 +179,7 @@ forced-run rules below stop you.
 | `/crysk review` | As the table says. A forced review bypasses the size, cost and admission limits, so never use it to get past one without the user's yes. |
 | `/crysk recheck` | Only on `recheck`. Refused on pull requests from forks. |
 | `/crysk stop` | **Only when `gate.state` is `success`**, before a push that needs no review (see "Save the next review"). On any other state, do not post it: tell the user. `gate-rules.md` has why. |
-| `/crysk override` | Never. |
+| `/crysk override` | Only when the user tells you to for this pull request. Post it alone: the first line must be exactly the command. |
 
 **Forced runs.** `/crysk review` and `/crysk recheck` each start a full paid review. Before posting one:
 
