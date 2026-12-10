@@ -211,15 +211,16 @@ async function exportTree(
   }
 }
 
-// The engine's own per-repository settings, as the repository had them then:
-// a historical config names prompt sets and models that no longer exist, and
-// the eval measures the engine as it is now. Removed from both sides, so it is
-// never part of the change; the repository's review instructions stay.
-const ENGINE_CONFIG_FILES = [".prhero/config.json", ".crysk/config.json"];
+// The engine's own per-repository state, as the repository had it then: a
+// historical config names prompt sets that no longer exist, and an old
+// gotchas scaffold fails today's fill-it-in gate. The eval measures the engine
+// as it is now, so both directories go, from both sides, and are never part
+// of the change; the repository's root review instructions stay.
+const ENGINE_DIRS = [".prhero", ".crysk"];
 
 async function dropEngineConfig(repo: string): Promise<void> {
-  for (const file of ENGINE_CONFIG_FILES) {
-    await rm(path.join(repo, file), { force: true });
+  for (const dir of ENGINE_DIRS) {
+    await rm(path.join(repo, dir), { recursive: true, force: true });
   }
 }
 
