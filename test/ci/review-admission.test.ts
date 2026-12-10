@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AdmissionRecord } from "#ci/admission-ledger";
+import { parseLoopPolicy } from "#ci/loop-policy";
 import {
   CI_REVIEW_POLICY_SCHEMA_VERSION,
   type CiReviewAdmissionInput,
@@ -38,6 +39,13 @@ import type { Tier } from "#review/findings";
 
 const HEAD_A = "a".repeat(40);
 const HEAD_B = "b".repeat(40);
+const POLICY = parseLoopPolicy({
+  override_allowed: true,
+  agent_override: "auto",
+  agent_force_review: "ask",
+  forced_review_limit: 2,
+});
+if (POLICY === undefined) throw new Error("the fixture policy must parse");
 
 const DEFAULT_POLICY = resolveCiReviewPolicy({});
 
@@ -291,6 +299,72 @@ describe("parseCiAdmissionBlock", () => {
       advisory: 0,
       reviews: 2,
       engine: "0.10.0",
+    });
+  });
+
+  test("carries the loop policy the run was given", () => {
+    const body = renderCiAdmissionBlock(
+      HEAD_A,
+      { blocking: 1, advisory: 0 },
+      2,
+      "0.10.0",
+      POLICY,
+    );
+    expect(parseCiAdmissionBlock(body)).toEqual({
+      headSha: HEAD_A,
+      blocking: 1,
+      advisory: 0,
+      reviews: 2,
+      engine: "0.10.0",
+      policy: POLICY,
+    });
+  });
+
+  test("keeps the header line unchanged when it carries a policy", () => {
+    const withPolicy = renderCiAdmissionBlock(
+      HEAD_A,
+      { blocking: 0, advisory: 0 },
+      1,
+      "0.10.0",
+      POLICY,
+    );
+    const without = renderCiAdmissionBlock(
+      HEAD_A,
+      { blocking: 0, advisory: 0 },
+      1,
+      "0.10.0",
+    );
+    expect(withPolicy.split("\n")[0]).toBe(without.split("\n")[0]);
+    expect(without).not.toContain('"policy"');
+  });
+
+  test("reads a block whose policy the platform rewrote in place", () => {
+    // What the Crysk platform writes when the policy changes after a review posted its summary: the
+    // engine's own block with only the payload's `policy` replaced, keys in place, escapes redone.
+    // A change to this format must keep that rewrite readable.
+    const body = `<!-- crysk-report head=${HEAD_A} -->\nSummary.\n<!-- crysk-ci-admission v=1 head=${HEAD_A} -->\n<!-- {"blocking":1,"advisory":2,"reviews":3,"engine":"0.14.0","policy":{"override_allowed":true,"agent_override":"ask","agent_force_review":"ask","forced_review_limit":3}} -->\nFooter.`;
+    expect(parseCiAdmissionBlock(body)).toEqual({
+      headSha: HEAD_A,
+      blocking: 1,
+      advisory: 2,
+      reviews: 3,
+      engine: "0.14.0",
+      policy: {
+        overrideAllowed: true,
+        agentOverride: "ask",
+        agentForceReview: "ask",
+        forcedReviewLimit: 3,
+      },
+    });
+  });
+
+  test("drops a malformed policy and keeps the block", () => {
+    const body = `<!-- crysk-ci-admission v=1 head=${HEAD_A} -->\n<!-- {"blocking":0,"advisory":0,"reviews":1,"policy":{"override_allowed":"false"}} -->`;
+    expect(parseCiAdmissionBlock(body)).toEqual({
+      headSha: HEAD_A,
+      blocking: 0,
+      advisory: 0,
+      reviews: 1,
     });
   });
 

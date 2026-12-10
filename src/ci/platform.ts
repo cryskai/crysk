@@ -37,6 +37,11 @@ import {
   MODEL_PROFILES,
   profileModels,
 } from "../model/profiles";
+import {
+  type LoopPolicy,
+  parseLoopPolicy,
+  serializeLoopPolicy,
+} from "./loop-policy";
 // A sibling with no imports of its own, so the builtins-only rule still holds.
 import {
   PLATFORM_LIMITS_CAPABILITY,
@@ -182,6 +187,8 @@ export type PlatformTokenResult =
   // `true`; the connect step reads absence as false.
   // `limits` is present only for the first connect step (refresh steps do not
   // ask for it) and only when the platform sent at least one usable number.
+  // `loopPolicy` is present only for the first connect step, and only when the platform sent a
+  // well-formed `loop_policy`; anything else leaves it unset and the agent asks (loop-policy.ts).
   | {
       ok: true;
       githubToken: string;
@@ -192,6 +199,7 @@ export type PlatformTokenResult =
       config?: PlatformConfig;
       limits?: PlatformLimits;
       command?: PlatformCommandAnswer;
+      loopPolicy?: LoopPolicy;
     }
   // `message` names the HTTP status and the API's own `message` when there was
   // one. It never carries a token.
@@ -338,6 +346,7 @@ export async function exchangePlatformToken(
       config?: unknown;
       limits?: unknown;
       command?: unknown;
+      loop_policy?: unknown;
     };
     const {
       github_token: githubToken,
@@ -371,11 +380,15 @@ export async function exchangePlatformToken(
         [...secrets, githubToken, runToken],
       );
     }
-    // Limits are advice: ones that do not parse are dropped and the review
+    // Limits and the loop policy are advice: ones that do not parse are dropped and the review
     // runs, never a failed exchange.
     const command = parsePlatformCommand(body.command);
     const limits =
       deps.ignoreConfig === true ? undefined : parsePlatformLimits(body.limits);
+    const loopPolicy =
+      deps.ignoreConfig === true
+        ? undefined
+        : parseLoopPolicy(body.loop_policy);
     return {
       ok: true,
       githubToken,
@@ -393,6 +406,7 @@ export async function exchangePlatformToken(
       ...(config.config === undefined ? {} : { config: config.config }),
       ...(limits === undefined ? {} : { limits }),
       ...(command === undefined ? {} : { command }),
+      ...(loopPolicy === undefined ? {} : { loopPolicy }),
     };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
@@ -512,6 +526,13 @@ export async function runPlatformConnect(
     // role). The run step's limits gate reads it as CRYSK_PLATFORM_LIMITS.
     if (result.limits !== undefined) {
       deps.appendOutput(`limits=${serializePlatformLimits(result.limits)}\n`);
+    }
+    // Not a secret: validated booleans, two words and a small integer. The run step stamps it in
+    // the summary as CRYSK_PLATFORM_LOOP_POLICY, where `crysk status` reads it (loop-policy.ts).
+    if (result.loopPolicy !== undefined) {
+      deps.appendOutput(
+        `loop-policy=${serializeLoopPolicy(result.loopPolicy)}\n`,
+      );
     }
     // Present only when there is configuration to apply: the setup step and the
     // run step are gated on it, so a standalone run (no platform step, no

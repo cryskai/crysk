@@ -32,6 +32,7 @@ import {
 } from "#ci/admission-ledger";
 import { recordResolveThreads } from "#ci/cli-record";
 import { CI_FORCE_WORKFLOW_FILE } from "#ci/force-comment";
+import { readLoopPolicy } from "#ci/loop-policy";
 import {
   canonicalAdmissionFindings,
   nextStateReviewCount,
@@ -3645,11 +3646,13 @@ export async function postInlineFindings(input: {
     const counts = tierCountsFromFindings(
       canonicalAdmissionFindings(postedDoc.findings),
     );
+    // The platform's loop policy for this repository, read by `crysk status` (ci/loop-policy.ts). A standalone run has none and stamps none.
     const admissionBlock = renderCiAdmissionBlock(
       doc.head_sha,
       counts,
       postedReviewCount,
       doc.engine?.version,
+      readLoopPolicy(input.env ?? process.env),
     );
     if (state === undefined) {
       return `${body}${admissionBlock}`;

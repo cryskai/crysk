@@ -717,6 +717,9 @@ describe("Packaging & distribution configuration", () => {
         if (expr === "steps.platform.outputs.limits") {
           return ctx.platform?.limits ?? "";
         }
+        if (expr === "steps.platform.outputs.loop-policy") {
+          return ctx.platform?.["loop-policy"] ?? "";
+        }
         // The setup step's platform bindings, unset in a standalone run.
         if (expr === "steps.platform.outputs.config-file") {
           return ctx.platform?.["config-file"] ?? "";
@@ -1075,6 +1078,26 @@ describe("Packaging & distribution configuration", () => {
         .filter((step) => JSON.stringify(step).includes("inputs.models"))
         .map((step) => step.id);
       expect(mentions).toEqual(["trigger", "materialize"]);
+    });
+
+    // The loop policy travels like the limits: the connect step's `loop-policy` output into the
+    // run step's CRYSK_PLATFORM_LOOP_POLICY, which the summary stamp and `crysk status` read.
+    test("Run Crysk reads the platform's loop policy", () => {
+      const policy = '{"override_allowed":true}';
+      const runStep = steps().find((step) => step.id === "run-crysk");
+      const ctx = {
+        inputs: {},
+        github: {},
+        trigger: {},
+        runner: { temp: "/runner/temp" },
+      };
+      const connected = resolveEnv(runStep?.env ?? {}, {
+        ...ctx,
+        platform: { "github-token": "ghs_x", "loop-policy": policy },
+      });
+      expect(connected.CRYSK_PLATFORM_LOOP_POLICY).toBe(policy);
+      const standalone = resolveEnv(runStep?.env ?? {}, ctx);
+      expect(standalone.CRYSK_PLATFORM_LOOP_POLICY).toBe("");
     });
 
     // platform-owned-cost L55: the run step gets the connect step's limits and its
