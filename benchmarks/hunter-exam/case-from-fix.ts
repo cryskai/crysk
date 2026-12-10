@@ -286,10 +286,15 @@ try {
     const whole = path.join(tmp, "carrier.patch");
     await writeFile(
       whole,
+      // A diff against the first parent, not `git show`: on a pull request's
+      // merge commit `git show` prints only the combined diff of conflicting
+      // hunks, which for a clean merge is nothing, and the case would review
+      // an empty change. Against the first parent it is the whole pull request;
+      // on an ordinary commit it is the same as before.
       await git(mirror, [
-        "show",
-        "--format=",
+        "diff",
         "--binary",
+        `${carrier}^1`,
         carrier,
         "--",
         ".",
