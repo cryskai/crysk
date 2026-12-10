@@ -7,9 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.4] - 2026-12-10
+
 ### Added
 
 - **The Crysk dashboard can let the review-loop agent override or force a review without asking.** On a platform repository, `crysk status --json` now reports the repository's loop policy in `policy`, with `policy.allows.override` and `policy.allows.review` computed for the current head, and the `crysk-loop` playbook acts on a row it would otherwise ask about when one of them is `true`. Only a closed list of situations qualifies: an override needs every live blocking finding fixed or its dismissal upheld by the CI adjudicator, and a size or cost limit, an unfixed `deferred` or `misclassified` finding, or a review that keeps failing still goes to the user. An override the agent posts this way carries a second line naming the policy. Repositories without a policy, and summaries written before this version, keep today's behaviour: the agent asks. See [Loop policy](docs/github-actions.md#pr-comment-commands).
+
+### Changed
+
+- **The `crysk-loop` playbook picks one of review or override on a held pull request, and says why.** It asks for a review when the change since the last review holds new logic, state, concurrency, auth or security code, a non-trivial refactor, code no finding asked for, or a fix whose test it has not seen fail. It recommends an override only when the change just fixes the last review's findings, each fix has a test that fails without it, and nothing blocking, `deferred` or `misclassified` is open.
+- **The agent may post `/crysk override` when the user tells it to for that pull request.** It still never decides one alone, outside a dashboard loop policy that allows it.
+- **The loop's goal is a green pull request:** the `crysk` gate and every other check passing. It now runs `gh pr checks` before closing, fixes a failing check and loops, or stops and reports a check that fails for a reason outside the pull request. A fix no longer needs a new test that fails without it; running the existing tests stays.
+- **`crysk-pr` no longer runs a detection script** to decide whether a repository uses Crysk.
 
 ## [0.13.3] - 2026-12-07
 
@@ -1428,7 +1437,8 @@ above). `0.1.0` below was originally published as `v1.0.0`._
 - **Spend & Size Safety Gates**: Automated budget guards (`max-changed-lines`, `max-changed-files`, `budget-usd`) skipping oversized or cost-prohibitive PRs cleanly with explicit skip status annotations.
 - **CI Automated Scaffolding**: `pr-hero setup --ci` and `pr-hero ci init` commands generating byte-accurate `.github/workflows/pr-hero.yml` configurations, complemented by the `pr-hero-ci-setup` agent skill.
 
-[Unreleased]: https://github.com/cryskai/crysk/compare/v0.13.3...HEAD
+[Unreleased]: https://github.com/cryskai/crysk/compare/v0.13.4...HEAD
+[0.13.4]: https://github.com/cryskai/crysk/compare/v0.13.3...v0.13.4
 [0.13.3]: https://github.com/cryskai/crysk/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/cryskai/crysk/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/cryskai/crysk/compare/v0.13.0...v0.13.1
