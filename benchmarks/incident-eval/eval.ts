@@ -211,6 +211,18 @@ async function exportTree(
   }
 }
 
+// The engine's own per-repository settings, as the repository had them then:
+// a historical config names prompt sets and models that no longer exist, and
+// the eval measures the engine as it is now. Removed from both sides, so it is
+// never part of the change; the repository's review instructions stay.
+const ENGINE_CONFIG_FILES = [".prhero/config.json", ".crysk/config.json"];
+
+async function dropEngineConfig(repo: string): Promise<void> {
+  for (const file of ENGINE_CONFIG_FILES) {
+    await rm(path.join(repo, file), { force: true });
+  }
+}
+
 interface RunOutcome {
   exitCode: number;
   wallMs: number;
@@ -236,6 +248,7 @@ async function runOne(
     await git(repo, ["config", "commit.gpgsign", "false"]);
 
     await exportTree(mirror, `${c.merge}^1`, repo);
+    await dropEngineConfig(repo);
     // -f: a file the project tracks despite its .gitignore must not drop out
     // of one side and show up as a change the pull request never made.
     await git(repo, ["add", "-A", "-f"]);
@@ -246,6 +259,7 @@ async function runOne(
       await rm(path.join(repo, entry), { recursive: true, force: true });
     }
     await exportTree(mirror, c.merge, repo);
+    await dropEngineConfig(repo);
     // -f: a file the project tracks despite its .gitignore must not drop out
     // of one side and show up as a change the pull request never made.
     await git(repo, ["add", "-A", "-f"]);
