@@ -7,7 +7,12 @@ import {
   PR_SKILL_FILES,
   TRIAGE_SKILL_FILES,
 } from "../src/asset-manifest";
-import { PR_STATUS_REASON_CODES, type PrNextAction } from "../src/pr/pr-status";
+import {
+  AUTO_OVERRIDE_REASON_CODES,
+  AUTO_REVIEW_REASON_CODES,
+  PR_STATUS_REASON_CODES,
+  type PrNextAction,
+} from "../src/pr/pr-status";
 import { parseArgs } from "../src/review/preflight";
 
 // What an agent reads in a shipped skill has to exist in the code it drives. A skill naming a flag
@@ -447,6 +452,10 @@ describe("what the skills tell an agent to load or run", () => {
     join(ROOT, "skill-content/crysk-loop/playbook.md"),
     "utf8",
   );
+  const gateRules = readFileSync(
+    join(ROOT, "skill-content/crysk-loop/gate-rules.md"),
+    "utf8",
+  );
 
   test("ci-operations names companion files by the path the loader serves", () => {
     const named = [...ciOperations.matchAll(/`([\w./-]*ci-[\w-]+\.md)`/g)].map(
@@ -477,5 +486,35 @@ describe("what the skills tell an agent to load or run", () => {
     expect(row("review_skipped")).toContain("**ask**");
     expect(row("no_gate_status")).toContain("| auto |");
     expect(row("carried_red_findings_open")).toContain("`override-or-fix`");
+  });
+
+  // The loop policy only relaxes rows the playbook would ask about: a code status may allow that the
+  // table runs on its own, or stops on, would mean the policy changed something nobody reviewed.
+  test("the loop policy relaxes only **ask** rows, and only through `policy.allows`", () => {
+    const row = (code: string) =>
+      playbook.split("\n").find((line) => line.includes(`| \`${code}\` |`)) ??
+      "";
+    for (const code of [
+      ...AUTO_OVERRIDE_REASON_CODES,
+      ...AUTO_REVIEW_REASON_CODES,
+    ]) {
+      expect(row(code)).toContain("**ask**");
+    }
+    const section = playbook.slice(
+      playbook.indexOf("### Loop policy"),
+      playbook.indexOf("### Nothing to push"),
+    );
+    expect(section).toContain("`policy.allows.review` is `true`");
+    expect(section).toContain("`policy.allows.override` is `true`");
+    // The policy acts on the pick, never on whichever command happens to be allowed.
+    expect(section).toContain('"Review or override: pick one"');
+    expect(gateRules).toContain("## Review or override: pick one");
+    expect(section).toContain("exactly `true`");
+    expect(section).toContain("never permission");
+    expect(section).toContain(
+      "Posted by an agent under this repository's Crysk loop policy",
+    );
+    const stub = readFileSync(join(ROOT, "skills/crysk-loop/SKILL.md"), "utf8");
+    expect(stub).toContain("`policy.allows.override` as exactly `true`");
   });
 });

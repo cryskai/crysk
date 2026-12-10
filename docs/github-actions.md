@@ -603,6 +603,32 @@ The command reaches the run in the platform's token-exchange answer (`command`, 
 and head), never as a dispatch input: anyone with write access can dispatch the workflow by hand with any
 inputs. A dispatch without it is an ordinary review.
 
+**Loop policy.** The dashboard lets an organization, or one repository, choose whether `/crysk override` is
+allowed at all, and whether the review-loop agent may override or force a review without asking its user
+first. With overrides turned off, the platform refuses the comment with 👎 and dispatches nothing. With
+forced reviews left to the agent, the platform also caps the forced reviews one pull request may start,
+for everyone who comments, since an agent's comment cannot be told from its user's. The token-exchange
+answer carries the policy (`loop_policy`), the run writes it into the summary comment's admission block,
+and `crysk status --json` reads it from a bot's summary only and reports `policy.allows.override` and
+`policy.allows.review` for the current head. Those two are computed by the engine from a closed list of
+gate situations: a forced review past a size or cost limit, a finding accepted unfixed (`deferred` or
+`misclassified`) and a review that keeps failing are never left to the agent. A standalone repository, or
+one whose summary predates the policy, reads the defaults, where the agent asks.
+
+What the agent does with "auto" follows one rule (the loop skill's "Review or override: pick one"). It asks
+for a review when the unreviewed change holds new logic, state, concurrency, auth or security edits, a
+non-trivial refactor, code no finding asked for, or a fix it has not seen its test fail without. It
+overrides only when the change just fixes the findings the last review raised, each with a test that fails
+without the fix, and no blocking finding is open. When the rule picks a command the policy does not allow,
+the agent asks you; it never posts the other one because it is allowed.
+
+Only the two platform checks are enforced: a refused override and the forced-review cap. The two agent
+settings are advice to the agent, not a control: it comments as its user, and anyone with write access
+can edit the summary the policy is read from. A change in the dashboard reaches open pull requests through
+the platform, which rewrites the policy in the summary of each one it has reviewed, within a minute or so,
+and later on one with a review still running. To stop overrides at once, turn overrides off: the platform
+refuses them from that moment, whoever comments.
+
 ### Review configuration
 
 Review settings live on the Crysk platform. The exchange reply carries them as

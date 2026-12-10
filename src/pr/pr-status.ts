@@ -16,6 +16,11 @@ import {
   SKIP_COVERAGE_COMMENT_MARKER,
   SKIP_SIZE_COMMENT_MARKER,
 } from "#ci/gates";
+import {
+  type AgentDecision,
+  DEFAULT_LOOP_POLICY,
+  type LoopPolicy,
+} from "#ci/loop-policy";
 import { OUTCOME_MARKER_PREFIX, parseOutcomeCode } from "#ci/outcome";
 import { isOverrideStatus, overrideActorOf } from "#ci/override";
 import {
@@ -119,6 +124,21 @@ export const PR_STATUS_REASON_CODES = [
 ] as const;
 export type PrStatusReasonCode = (typeof PR_STATUS_REASON_CODES)[number];
 
+// The rows the repository's loop policy may take from the user (the platform's odd/tasks/agent-loop-policy.md
+// S7). Closed: a limit skip (`review_skipped`), a finding accepted unfixed (`blocking_answered_still_open`)
+// and the stop rows are never here, whatever the policy says.
+export const AUTO_OVERRIDE_REASON_CODES: readonly PrStatusReasonCode[] = [
+  "carried_red_all_answered",
+  "manual_review_hold",
+];
+export const AUTO_REVIEW_REASON_CODES: readonly PrStatusReasonCode[] = [
+  "review_needs_trigger",
+  "manual_review_hold",
+  "carried_red_all_answered",
+  "carried_red_findings_open",
+  "carried_partial_all_answered",
+];
+
 export type PrGateState = "success" | "failure" | "error" | "pending" | "none";
 export type PrNextAction =
   | "wait"
@@ -146,6 +166,22 @@ export interface PrStatusReport {
   // The engine version that wrote the summary, read from its admission block.
   // Null when no bot posted the summary or the engine predates the stamp.
   engine_version: string | null;
+}
+
+// The repository's loop policy, read from a bot's summary (ci/loop-policy.ts), and what it lets the agent
+// do on this head without asking. `allows` is the only part a skill acts on.
+export interface PrStatusPolicy {
+  override_allowed: boolean;
+  agent_override: AgentDecision;
+  agent_force_review: AgentDecision;
+  forced_review_limit: number;
+  // `default` when no bot's summary carries a policy: a standalone repository, or an older engine.
+  source: "summary" | "default";
+  // Every `/crysk review` and `/crysk recheck` comment on the pull request, any head, any author. The
+  // platform counts the dispatches it started, so this can count more, never fewer: it stops the agent
+  // early rather than late.
+  forced_reviews_on_pr: number;
+  allows: { override: boolean; review: boolean };
 }
 
 export interface PrStatusTriage {
@@ -217,6 +253,8 @@ export interface PrStatusJson {
   // the window can miss both ways: a command left on the previous head just before a push counts, and
   // a command whose run queued for longer than the grace does not.
   forced_runs_on_head: number;
+  // The loop policy and what it allows on this head (PrStatusPolicy).
+  policy: PrStatusPolicy;
   // The command that reloads the crysk-loop playbook, when `skills load` would now
   // serve this repository another version than the CLI running status. It names
   // that CLI's own version, whose loader checks the recorded one against GitHub's
@@ -345,6 +383,9 @@ export function buildPrStatus(unfiltered: PrStatusInput): PrStatusJson {
     counted.uncounted,
     hasLimitSkipNotice(input.issueComments, input.trustedActors),
   );
+  const loopPolicy = summary.policy ?? DEFAULT_LOOP_POLICY;
+  const findings = analyzed.map((a) => a.finding);
+  const forcedOnPr = forcedReviewsOnPr(input);
   return {
     schema: PR_STATUS_SCHEMA,
     pr: input.pr,
@@ -357,7 +398,7 @@ export function buildPrStatus(unfiltered: PrStatusInput): PrStatusJson {
       outcome_code: outcomeCodeOf(input.issueComments, input.trustedActors),
       engine_version: summary.engine,
     },
-    findings: analyzed.map((a) => a.finding),
+    findings,
     // A dismissal the CI adjudicator upheld on this head leaves the gate's count (review #348
     // F001), so the fallback count leaves it out too.
     unresolved_blocking: unresolvedBlocking(
@@ -368,6 +409,20 @@ export function buildPrStatus(unfiltered: PrStatusInput): PrStatusJson {
     reason: decision.reason,
     reason_code: decision.reason_code,
     forced_runs_on_head: forcedRunsOnHead(input),
+    policy: {
+      override_allowed: loopPolicy.overrideAllowed,
+      agent_override: loopPolicy.agentOverride,
+      agent_force_review: loopPolicy.agentForceReview,
+      forced_review_limit: loopPolicy.forcedReviewLimit,
+      source: summary.policy === null ? "default" : "summary",
+      forced_reviews_on_pr: forcedOnPr,
+      allows: loopPolicyAllows({
+        policy: loopPolicy,
+        reasonCode: decision.reason_code,
+        findings,
+        forcedReviewsOnPr: forcedOnPr,
+      }),
+    },
     skills_reload: null,
   };
 }
@@ -422,6 +477,46 @@ function forcedRunsOnHead(input: PrStatusInput): number {
     if (comment.created_at === undefined) return false;
     return Date.parse(comment.created_at) >= fromMs;
   }).length;
+}
+
+// Forced runs over the whole pull request: the loop policy caps them per pull request, so a push does
+// not reset the count (unlike forcedRunsOnHead).
+function forcedReviewsOnPr(input: PrStatusInput): number {
+  return input.issueComments.filter((comment) =>
+    TRIGGER_COMMANDS.some((c) => isCommand(comment.body, c)),
+  ).length;
+}
+
+// What the loop policy lets the agent do on this head without asking. Code decides, not the prompt:
+// an override needs every live blocking finding fixed (`applied`) or its dismissal upheld by the CI
+// adjudicator, with no reply owed, so the agent cannot clear its own way with a dismissal or a deferral.
+export function loopPolicyAllows(input: {
+  policy: LoopPolicy;
+  reasonCode: PrStatusReasonCode;
+  findings: readonly PrStatusFinding[];
+  forcedReviewsOnPr: number;
+}): { override: boolean; review: boolean } {
+  const { policy, reasonCode, findings } = input;
+  const settled = findings.every(
+    (f) =>
+      !(f.blocking && f.live_on_head) ||
+      (!f.needs_reply &&
+        (f.triage?.tag === "applied" ||
+          // The gate's own rule (upheldDismissal): a ruling counts only on a reply that is still a
+          // dismissal, since an edited reply keeps its id and the ruling with it.
+          (f.triage?.tag === "dismissed" && f.ci_verdict === "upheld"))),
+  );
+  return {
+    override:
+      policy.overrideAllowed &&
+      policy.agentOverride === "auto" &&
+      AUTO_OVERRIDE_REASON_CODES.includes(reasonCode) &&
+      settled,
+    review:
+      policy.agentForceReview === "auto" &&
+      AUTO_REVIEW_REASON_CODES.includes(reasonCode) &&
+      input.forcedReviewsOnPr < policy.forcedReviewLimit,
+  };
 }
 
 // WHY the CLI's version and not the recorded one: the recorded version comes from a comment, and only
@@ -576,6 +671,7 @@ function readSummary(comments: PrStatusComment[]): {
   rows: StateFinding[];
   author: string | undefined;
   engine: string | null;
+  policy: LoopPolicy | null;
 } {
   const id = findMarkedCommentId(comments);
   const summaryComment = comments.find((c) => c.id === id);
@@ -588,19 +684,22 @@ function readSummary(comments: PrStatusComment[]): {
       rows: [],
       author: undefined,
       engine: null,
+      policy: null,
     };
   }
   const marker = parsePrCommentMarker(body);
   const state = parseStateBlock(body);
+  const admission = isBotLogin(summaryComment?.user)
+    ? parseCiAdmissionBlock(body)
+    : null;
   return {
     head: marker?.head ?? null,
     complete: marker?.complete ?? null,
     reviews: state?.reviews ?? null,
     rows: state?.findings ?? [],
     author: summaryComment?.user,
-    engine: isBotLogin(summaryComment?.user)
-      ? (parseCiAdmissionBlock(body)?.engine ?? null)
-      : null,
+    engine: admission?.engine ?? null,
+    policy: admission?.policy ?? null,
   };
 }
 
@@ -1468,6 +1567,14 @@ export function shouldWaitPrStatus(input: {
   return false;
 }
 
+// The `; allowed now: ...` tail of the policy line: empty when the policy allows nothing on this head.
+function renderAllowedNow(allows: PrStatusPolicy["allows"]): string {
+  const rows: string[] = [];
+  if (allows.override) rows.push("override");
+  if (allows.review) rows.push("review");
+  return rows.length === 0 ? "" : `; allowed now: ${rows.join(" and ")}`;
+}
+
 // The human lines `pr-hero status` prints on stderr without --json. A renderer: it returns
 // lines, never writes them, and carries no escape bytes (the caller styles nothing here).
 export function renderPrStatusLines(status: PrStatusJson): string[] {
@@ -1480,6 +1587,11 @@ export function renderPrStatusLines(status: PrStatusJson): string[] {
     `gate: ${gate}`,
     `findings: ${status.findings.length} posted, ${status.unresolved_blocking} unresolved blocking`,
     `next: ${status.next_action} — ${status.reason}`,
+    ...(status.policy.source === "summary"
+      ? [
+          `policy: agent override ${status.policy.override_allowed ? status.policy.agent_override : "off"}, agent review ${status.policy.agent_force_review}, ${status.policy.forced_reviews_on_pr}/${status.policy.forced_review_limit} forced reviews on this PR${renderAllowedNow(status.policy.allows)}`,
+        ]
+      : []),
     ...(status.skills_reload === null
       ? []
       : [

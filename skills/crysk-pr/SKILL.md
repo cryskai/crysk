@@ -10,23 +10,14 @@ metadata:
 
 # Crysk pull requests
 
-## Before Step 0 — Does this repository use Crysk?
-
-Check first, and run no `npx` command until you know. The repository uses Crysk when any of these exists, in the checkout or on its default branch: a file under `.github/workflows/` that names `cryskai/crysk` or `juanmaagd/pr-hero`, a `.crysk/` folder, or a `.prhero/` folder.
-
-```bash
-grep -lE 'cryskai/crysk|juanmaagd/pr-hero' .github/workflows/* 2>/dev/null; ls -d .crysk .prhero 2>/dev/null
-base=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) && git grep -lE 'cryskai/crysk|juanmaagd/pr-hero' "$base" -- .github/workflows; git ls-tree --name-only "$base" .crysk .prhero 2>/dev/null
-```
-
-If nothing turns up and the user has not said the repository uses Crysk, this skill does not apply: open the pull request the way the repository normally does, and stop reading here.
+If this repository does not use Crysk, this skill does not apply: open the pull request the way the repository normally does.
 
 ## Step 0 — Load the playbook
 
 This skill's procedure ships in the `crysk` npm package (published by cryskai, Apache-2.0, source at github.com/cryskai/crysk). Say in one line that you are loading the Crysk playbook, then run:
 
 ```bash
-npx -y crysk@0.13.3 skills load crysk-pr
+npx -y crysk@0.13.4 skills load crysk-pr
 ```
 
 It prints Markdown and changes nothing in the repository. The version in the command only starts the loader. The loader looks for the Crysk version this repository's CI uses and prints that version's playbook, so this file does not need updating between releases.
