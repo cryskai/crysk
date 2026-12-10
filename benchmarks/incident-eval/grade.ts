@@ -47,59 +47,75 @@ export function gradeIncident(
   doc: FindingsDocument,
   window: number = DEFAULT_LINE_WINDOW,
 ): IncidentGrade {
-  const hit = (path: string, line: number) => atSite(sites, path, line, window);
+  return gradeWith(doc, (c) => atSite(sites, c.path, c.line, window));
+}
 
-  // Rule 1: a blocking-tier finding at the site.
-  const blocking = doc.findings.find(
-    (f) => f.tier === "blocking" && hit(f.path, f.line),
+// One candidate the run produced, wherever it ended up: posted, refuted by the
+// refuter, or merged into a sibling by dedupe.
+export interface IncidentCandidate {
+  kind: "posted" | "refuted" | "deduped";
+  id?: string;
+  path: string;
+  line: number;
+  claim: string;
+  tier?: string;
+}
+
+export function candidatesOf(doc: FindingsDocument): IncidentCandidate[] {
+  return [
+    ...doc.findings.map((f) => ({
+      kind: "posted" as const,
+      id: f.id,
+      path: f.path,
+      line: f.line,
+      claim: f.claim,
+      tier: f.tier,
+    })),
+    ...(doc.debug?.refuted ?? []).map((r) => ({
+      kind: "refuted" as const,
+      id: r.id,
+      path: r.path,
+      line: r.line,
+      claim: r.claim,
+    })),
+    ...(doc.debug?.deduped ?? []).map((d) => ({
+      kind: "deduped" as const,
+      ...(d.id === undefined ? {} : { id: d.id }),
+      path: d.path,
+      line: d.line,
+      claim: d.claim,
+    })),
+  ];
+}
+
+// The outcome under any notion of "this candidate is the keyed defect": the
+// site window above, or a same-defect judge. Precedence is fixed here, in code:
+// blocking > advisory > refuted > merged-away > partial-run > missed.
+export function gradeWith(
+  doc: FindingsDocument,
+  matches: (candidate: IncidentCandidate) => boolean,
+): IncidentGrade {
+  const hits = candidatesOf(doc).filter(matches);
+  const pick = (
+    outcome: IncidentOutcome,
+    test: (c: IncidentCandidate) => boolean,
+  ): IncidentGrade | undefined => {
+    const c = hits.find(test);
+    if (c === undefined) return undefined;
+    return {
+      outcome,
+      ...(c.id === undefined ? {} : { finding_id: c.id }),
+      path: c.path,
+      line: c.line,
+    };
+  };
+  return (
+    pick("blocking", (c) => c.kind === "posted" && c.tier === "blocking") ??
+    pick("advisory", (c) => c.kind === "posted" && c.tier !== "blocking") ??
+    pick("refuted", (c) => c.kind === "refuted") ??
+    pick("merged-away", (c) => c.kind === "deduped") ??
+    (doc.run_status === "partial"
+      ? { outcome: "partial-run" }
+      : { outcome: "missed" })
   );
-  if (blocking) {
-    return {
-      outcome: "blocking",
-      finding_id: blocking.id,
-      path: blocking.path,
-      line: blocking.line,
-    };
-  }
-
-  // Rule 2: any other finding at the site (advisory, or tier missing).
-  const advisory = doc.findings.find(
-    (f) => f.tier !== "blocking" && hit(f.path, f.line),
-  );
-  if (advisory) {
-    return {
-      outcome: "advisory",
-      finding_id: advisory.id,
-      path: advisory.path,
-      line: advisory.line,
-    };
-  }
-
-  // Rule 3: refuted and kept only in debug output.
-  const refuted = (doc.debug?.refuted ?? []).find((r) => hit(r.path, r.line));
-  if (refuted) {
-    return {
-      outcome: "refuted",
-      finding_id: refuted.id,
-      path: refuted.path,
-      line: refuted.line,
-    };
-  }
-
-  // Rule 4: merged away by dedupe; a loser may carry no id.
-  const deduped = (doc.debug?.deduped ?? []).find((d) => hit(d.path, d.line));
-  if (deduped) {
-    return {
-      outcome: "merged-away",
-      ...(deduped.id === undefined ? {} : { finding_id: deduped.id }),
-      path: deduped.path,
-      line: deduped.line,
-    };
-  }
-
-  // Rule 5: nothing at the site and the run ended early.
-  if (doc.run_status === "partial") return { outcome: "partial-run" };
-
-  // Rule 6: nothing at the site.
-  return { outcome: "missed" };
 }
