@@ -3769,7 +3769,8 @@ export async function postInlineFindings(input: {
   // unfitted one. Otherwise the demoted entries shrink from the last one backwards (location and link
   // only) and the first fit wins. WHY compaction before re-merging: a re-merge sized from the
   // uncompacted body can leave no room for the advisory rows, and those rows are then evicted for good
-  // even though compaction would have made room. The body is never knowingly sent above the limit.
+  // even though compaction would have made room. Blocking claims never shrink, so a body can still be
+  // over the limit at the end; it is sent with a warning.
   const fitToComment = (
     render: (state: MergedState | undefined, compactFrom?: number) => string,
     outside: readonly Finding[],

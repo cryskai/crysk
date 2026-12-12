@@ -3360,6 +3360,102 @@ describe("postInlineFindings — the state block carries a re-review's fresh fin
     }
   });
 
+  // The next review reads the block back as its priors. A shortened claim no longer hashes to the
+  // fingerprint of its comment, so the stored `c` has to carry the binding through that round trip.
+  test("the next review reads the shortened rows back with their ids, fingerprints and comments", async () => {
+    const findings = Array.from({ length: 90 }, (_, i) =>
+      finding({
+        id: `F${String(i + 1).padStart(3, "0")}`,
+        path: "src/a.ts",
+        // Far enough apart that no finding can take a neighbour's row.
+        line: i * 20 + 1,
+        tier: "advisory",
+        severity: "WARNING",
+        claim: `claim ${i} ${"z".repeat(670)}`,
+      }),
+    );
+    const post = async (
+      headSha: string,
+      live: Finding[],
+      script: ScriptEntry[],
+      rereview?: RereviewProvenance,
+    ) => {
+      const { spawnFn, calls } = makeFakeGh(script);
+      await postInlineFindings({
+        trust: FIXTURE_MARKER_TRUST,
+        operatorRoot: OPERATOR_ROOT,
+        pr: 42,
+        headSha,
+        doc: { ...doc({ findings: live }), head_sha: headSha },
+        diffPatch: diffAddingLines("src/a.ts", 1800),
+        webUrl: undefined,
+        spawnFn,
+        sleepFn: async () => {},
+        ...(rereview === undefined ? {} : { rereview, rereviewPriors: [] }),
+      });
+      return { body: summaryStdins(calls).at(-1) ?? "", calls };
+    };
+    const first = await post(OLD_HEAD, findings, emptyCommentScript(OLD_HEAD));
+    const before = parseStateBlock(first.body)?.findings ?? [];
+    expect(before).toHaveLength(90);
+    expect(before.every((row) => row.claim.length === 160)).toBe(true);
+
+    const priors = priorsFromStateFindings(before);
+    const { live } = assembleLive({
+      priors,
+      settled: priors.map((prior) => ({
+        id: prior.id,
+        status: "carried" as const,
+        locs: [...prior.locs],
+        renamed: false,
+      })),
+      verifyVerdicts: new Map(),
+    });
+    const threads = findings.map((f, i) => ({
+      id: 700 + i,
+      user: "pr-hero",
+      body: `${findingMarker({ path: f.path, line: f.line, headSha: OLD_HEAD, claim: f.claim })}\n${f.claim}`,
+      path: f.path,
+      line: f.line,
+      original_line: f.line,
+      in_reply_to_id: null,
+    }));
+    // The second review finds one of them again, word for word.
+    const second = await post(
+      HEAD,
+      findings.slice(40, 41),
+      [
+        headRefOidScript(HEAD),
+        {
+          match: ["issues/42/comments", "--paginate"],
+          response: {
+            stdout: ndjson([{ id: 1, user: "pr-hero", body: first.body }]),
+          },
+        },
+        {
+          match: ["pulls/42/comments", "--paginate"],
+          response: { stdout: ndjson(threads) },
+        },
+      ],
+      reviewProvenance(live),
+    );
+    const after = parseStateBlock(second.body)?.findings ?? [];
+    expect(after.map((row) => [row.id, row.c])).toEqual(
+      before.map((row) => [row.id, row.c]),
+    );
+    expect(after.filter((_, i) => i !== 40).map((row) => row.claim)).toEqual(
+      before.filter((_, i) => i !== 40).map((row) => row.claim),
+    );
+    // Nothing is posted again, and no thread gets a claim-update reply.
+    expect(
+      second.calls.filter(
+        (call) =>
+          /pulls\/42\/(reviews|comments)/.test(call.argv.join(" ")) &&
+          !call.argv.includes("--paginate"),
+      ),
+    ).toEqual([]);
+  });
+
   // GitHub takes the first batch and rejects the rest, so most findings have no comment. Their rows
   // must say so, and keep their text while shortening the others makes the summary fit.
   test.each([
