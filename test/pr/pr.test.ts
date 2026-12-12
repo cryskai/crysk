@@ -26,7 +26,6 @@ import {
   serializeAdmissionRecord,
 } from "#ci/admission-ledger";
 import { SKIP_SIZE_COMMENT_MARKER } from "#ci/gates";
-import type { PrHeroFindingRef } from "#compare/compare";
 import { GhCallError } from "#pr/gh-failure";
 import {
   CommentsTruncatedError,
@@ -1064,14 +1063,6 @@ describe("fetchPostedFindingComments — marker prefix disjointness", () => {
   });
 });
 
-// PrHeroFindingRef conversion — postPrReview's `allFindings` argument is the
-// FULL finding list the plan matched against (CRIT-A fix, verify-report-pr3
-// #3305), not the review-submission subset. Findings' own shape already
-// carries every field a ref needs.
-function toRef(f: Finding): PrHeroFindingRef {
-  return { id: f.id, path: f.path, line: f.line, claim: f.claim, tier: f.tier };
-}
-
 // GitHub #39: the re-read behind the moved-head disclosure. Its whole
 // contract is that it never throws and never guesses — the pin is what makes
 // the comments correct, this call only decides whether there is anything to
@@ -1420,7 +1411,6 @@ function submitBatched(
     pr: 42,
     headSha: HEAD,
     findings,
-    allFindings: findings.map(toRef),
     spawnFn,
     sleepFn: async (ms) => {
       sleeps.push(ms);
@@ -1437,7 +1427,6 @@ describe("postPrReview", () => {
       pr: 42,
       headSha: HEAD,
       findings: [],
-      allFindings: [],
       spawnFn,
     });
     expect(outcome).toEqual({ outcome: "posted", findings: [] });
@@ -1461,7 +1450,6 @@ describe("postPrReview", () => {
       pr: 42,
       headSha: HEAD,
       findings,
-      allFindings: findings.map(toRef),
       spawnFn,
     });
     expect(outcome).toEqual({ outcome: "posted", findings });
@@ -1506,7 +1494,6 @@ describe("postPrReview", () => {
       pr: 42,
       headSha: HEAD,
       findings,
-      allFindings: findings.map(toRef),
       spawnFn,
     });
     expect(capturedStdin).toBeDefined();
@@ -1534,7 +1521,6 @@ describe("postPrReview", () => {
       pr: 42,
       headSha: HEAD,
       findings,
-      allFindings: findings.map(toRef),
       spawnFn,
     });
     const call = calls.find((c) => c.argv.join(" ").includes("reviews"));
@@ -1573,7 +1559,6 @@ describe("postPrReview", () => {
       pr: 42,
       headSha: HEAD,
       findings,
-      allFindings: findings.map(toRef),
       spawnFn,
     });
     expect(outcome.outcome).toBe("demoted");
@@ -1582,12 +1567,9 @@ describe("postPrReview", () => {
       "F002",
       "F003",
     ]);
-    // The recovery re-fetches BOTH streams (the matcher's own contract).
+    // The recovery reads the PR back: only a review comment can carry what this POST sent.
     expect(
       calls.some((c) => c.argv.join(" ").includes("pulls/42/comments")),
-    ).toBe(true);
-    expect(
-      calls.some((c) => c.argv.join(" ").includes("issues/42/comments")),
     ).toBe(true);
     // The rejected submission is never retried — exactly one attempt at the
     // review endpoint.
@@ -1658,7 +1640,6 @@ describe("postPrReview", () => {
       pr: 42,
       headSha: HEAD,
       findings,
-      allFindings: findings.map(toRef),
       spawnFn,
     });
     expect(outcome.outcome).toBe("demoted");
@@ -1671,16 +1652,9 @@ describe("postPrReview", () => {
   // arrangement, not just the one arrangement PR2's regression test covered.
   // This is the verifier's exact tie-dissolution repro. Prior comments R1 @
   // line 100 and R2 @ line 104 both sit within FINDING_LINE_WINDOW (5) of
-  // F001 @ line 102 — a genuine tie the ORIGINAL plan (buildPostPlan, called
-  // with the full finding list) resolves by posting F001 fresh, because
-  // F002 @ line 104 exactly claims R2 and F001's distance to R1 and R2 is
-  // identical (2 and 2). The bug this guards: re-matching only the review
-  // submission's OWN subset (`findings: [F001]`) against a comment set with
-  // R2 excluded would leave R1 as F001's SOLE candidate, dissolving the tie
-  // and silently swallowing F001. Passing the FULL finding list as
-  // `allFindings` reproduces the plan's own tie exactly, so F001 stays
-  // fresh — this is the assertion that fails if `allFindings` is ever
-  // narrowed back to `findings` (reintroducing CRIT-A).
+  // F001 @ line 102, and the plan posted F001 fresh. A recovery that matched
+  // by nearness could take R1 or R2 for F001 and silently swallow it. Only
+  // F001's own marker proves that it is on the PR.
   test("a tie the plan already resolved to 'post fresh' survives the 422 recovery (CRIT-A)", async () => {
     const r1 =
       "<!-- pr-hero-finding path=src%2Fa.ts line=100 head=" +
@@ -1693,12 +1667,6 @@ describe("postPrReview", () => {
       path: "src/a.ts",
       line: 102,
       claim: "a genuinely new finding, distinct from either prior comment",
-    });
-    const f002 = finding({
-      id: "F002",
-      path: "src/a.ts",
-      line: 104,
-      claim: "matches the prior comment at line 104 exactly",
     });
     const { spawnFn } = makeFakeGh([
       {
@@ -1740,18 +1708,12 @@ describe("postPrReview", () => {
       operatorRoot: OPERATOR_ROOT,
       pr: 42,
       headSha: HEAD,
-      // The submission the plan actually made: only F001 (F002 already
-      // persisted to R2 and never reached the review endpoint at all).
       findings: [f001],
-      // The FULL finding list, exactly as buildPostPlan saw it — this is
-      // what preserves the tie.
-      allFindings: [f001, f002].map(toRef),
       spawnFn,
     });
     expect(outcome.outcome).toBe("demoted");
     // F001 must still be here — reaching the issue-comment channel — never
-    // silently dropped because R2 (claimed by F002) briefly looked like its
-    // sole remaining candidate.
+    // silently dropped because a neighbour's comment looked like its own.
     expect(outcome.findings.map((f) => f.id)).toEqual(["F001"]);
   });
 
@@ -1772,7 +1734,6 @@ describe("postPrReview", () => {
       pr: 42,
       headSha: HEAD,
       findings: [f001],
-      allFindings: [f001].map(toRef),
       spawnFn,
       sleepFn: async (ms) => {
         sleeps.push(ms);
@@ -3502,7 +3463,6 @@ describe("the findings POST bounds every gh call (F004)", () => {
     pr: 42,
     headSha: HEAD,
     findings: [oneFinding],
-    allFindings: [toRef(oneFinding)],
     trust: FIXTURE_MARKER_TRUST,
     spawnFn,
   });

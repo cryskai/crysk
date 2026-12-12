@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A review with many findings no longer fails to post.** All the comments went to GitHub in one request, which GitHub cuts off at about 10 seconds, so a review with around 40 findings or more could end as an error with nothing on the pull request. Crysk now posts them in groups of 20. When GitHub fails or asks to slow down, Crysk waits, reads what is already on the pull request and sends only the rest. What still cannot be posted is listed in the summary.
+- **A summary with many inline findings stays within GitHub's comment limit.** From about 60 findings the summary could pass 65,536 characters, which GitHub refuses. The hidden state block now shortens the text of advisory findings that have their own comment. No finding is dropped, and blocking findings keep their full text.
 - **A GitHub outage or rate limit while posting is now named.** The notice said `CRYSK-UNCLASSIFIED`; it now says `CRYSK-GITHUB-UNAVAILABLE` with the HTTP status, or the code for a refused token or permission.
 
 ## [0.13.4] - 2026-12-10

@@ -96,12 +96,10 @@ import {
   computeDroppedFindingIds,
   type FindingMatch,
   type InlinePostOutcome,
-  matchPostedFindings,
   type PostedFindingComment,
   type PostPlan,
   parseHunkAnchors,
   resolvePostLine,
-  type ThreadOwners,
 } from "./inline";
 import { isBelowPostFloor, type PostMinSeverity } from "./post-floor";
 import {
@@ -1990,24 +1988,6 @@ export interface ReviewSubmissionOutcome {
   //   summary Outside Diff bucket (issues #16/#17) instead of posting them as issue
   //   comments. A batch GitHub rejected (422) lands here, and so does a batch it kept
   //   failing after its retries ran out, together with every batch after that one.
-  //
-  // WHY a full re-match, not a re-match over `findings` alone (CRIT-A,
-  // verify-report-pr3 #3305 — the bug the previous `consumedCommentIds`
-  // design left in place): matchPostedFindings is one-to-one only across the
-  // finding list it is handed. Re-running it over `findings` — a SUBSET of
-  // what buildPostPlan matched in the first place — can DISSOLVE A TIE: a
-  // comment the full plan adjudicated to some OTHER, already-persisting
-  // finding becomes the sole remaining candidate here and silently swallows
-  // a genuinely new finding, even though the plan itself resolved that exact
-  // tie by posting fresh. Re-matching the FULL finding list (`allFindings`,
-  // the exact set the plan matched) against the fresh fetch reproduces the
-  // plan's own adjudication byte-for-byte whenever GitHub created nothing —
-  // the common case, since a 422 means the review was never persisted — and
-  // diverges from it only where GitHub genuinely created something between
-  // the plan and this call, which is the only case the recovery should
-  // differ in at all. Tie- and order-independent by construction: unlike the
-  // old subset-and-exclude approach, nothing here depends on which findings
-  // happened to be excluded first.
   outcome: "posted" | "demoted";
   findings: Finding[];
 }
@@ -2019,18 +1999,8 @@ export interface ReviewSubmissionInput {
   pr: number;
   headSha: string;
   findings: Finding[];
-  // The FULL finding list this run is considering — the exact set
-  // buildPostPlan matched against `posted` to produce the plan in the first
-  // place (not just `findings`, the anchorable-fresh subset). REQUIRED, not
-  // optional, so a caller cannot silently narrow it and reintroduce CRIT-A —
-  // see ReviewSubmissionOutcome's WHY above for the failure this closes.
-  allFindings: PrHeroFindingRef[];
-  // The plan's thread owners (pr/thread-owners.ts). The 422 re-match must
-  // decide as the plan did: without them a finding the plan kept off another
-  // finding's thread matches that thread again and is lost, not demoted.
-  owners?: ThreadOwners;
   webUrl?: string;
-  // Who may have written the finding comments the 422 recovery re-reads.
+  // Who may have written the finding comments the recovery re-reads.
   trust: MarkerTrust;
   spawnFn?: typeof Bun.spawn;
   // Bounds each review POST and each read that follows it (F004). Defaults to the
@@ -2059,7 +2029,7 @@ const REVIEW_LANDING_WAIT_MS = 10_000;
 // anchorable AND unmatched to a prior comment; an empty set never reaches gh at all (spec
 // "Zero anchorable findings": an empty `comments[]` review is never sent).
 //
-// WHY re-fetch-and-rematch, not fail-loud, not parse-and-retry-the-offender,
+// WHY read the PR back, not fail-loud, not parse-and-retry-the-offender,
 // not N separate POSTs (design D1, rejected alternatives kept here because
 // they will keep sounding reasonable to the next person who reads this):
 // fail-loud means a review that already cost real hunter/refuter money says
@@ -2071,13 +2041,9 @@ const REVIEW_LANDING_WAIT_MS = 10_000;
 // `POST pulls/<n>/comments` calls trade the one atomicity problem for a
 // worse one: N GitHub notifications instead of one review, and a partial
 // failure midway leaves some findings posted and others not, with no single
-// state to reconcile against. Re-fetching and re-running matchPostedFindings
-// — the SAME function an ordinary second run already uses for cross-run
-// identity — means the recovery is not a special code path at all: whatever
-// the live PR already carries is `persist`, whatever it does not is
-// `fresh`, and only `fresh` reaches the caller, this time for the summary
-// Outside Diff bucket (issues #16/#17) rather than a second review attempt.
-// The matcher doubles as the recovery mechanism.
+// state to reconcile against. Reading the PR back settles it: what carries its
+// own marker is posted, and what does not goes to the summary Outside Diff
+// bucket (issues #16/#17) rather than to a second review attempt.
 //
 // A batch that GitHub failed or throttled is different from one it rejected: it goes through the
 // same read, and what is not on the PR is sent again (postReviewBatch). Batches keep the argument
@@ -2212,33 +2178,55 @@ async function submitReview(
   );
 }
 
+// The comment that carries this exact finding: the marker a post of it writes at this head. One test
+// for every "did it land" question, so they cannot disagree.
+function findOwnComment(
+  comments: readonly PrReviewComment[],
+  finding: Finding,
+  headSha: string,
+): PrReviewComment | undefined {
+  const fingerprint = claimFingerprint(finding.claim);
+  return comments.find((comment) => {
+    const marker = parseFindingMarker(comment.body);
+    return (
+      marker !== null &&
+      marker.path === finding.path &&
+      marker.line === finding.line &&
+      marker.headSha === headSha &&
+      marker.c === fingerprint
+    );
+  });
+}
+
 // The findings of `pending` that the PR does not carry after a POST. Undefined when the read fails,
 // and then nothing is sent again: nothing says what landed.
-// WHY the full list: the match runs over every finding the plan matched, so a tie resolves as the plan
-// resolved it (CRIT-A, see ReviewSubmissionOutcome).
+// WHY the exact marker and not matchPostedFindings: the question is whether this POST landed, not
+// which earlier thread a finding belongs to. The matcher pairs by nearness, so a finding with no
+// comment of its own takes the new comment of a neighbour, and the neighbour is posted twice. It can
+// also dissolve a tie the plan resolved and lose a finding (CRIT-A). Every earlier thread was settled
+// by the plan before the first POST.
 async function notYetPosted(
   input: ReviewSubmissionInput,
   pending: Finding[],
   sleep: (ms: number) => Promise<void>,
 ): Promise<Finding[] | undefined> {
   try {
-    const posted = await retryGh(
-      "reading the posted findings",
-      () =>
-        fetchPostedFindingComments(input.operatorRoot, input.pr, input.trust, {
-          spawnFn: input.spawnFn,
-          timeoutMs: input.timeoutMs ?? POSTING_GH_TIMEOUT_MS,
-        }),
-      sleep,
+    const comments = markerAuthoredComments(
+      await retryGh(
+        "reading the posted findings",
+        () =>
+          fetchPrReviewComments(input.operatorRoot, input.pr, {
+            spawnFn: input.spawnFn,
+            timeoutMs: input.timeoutMs ?? POSTING_GH_TIMEOUT_MS,
+          }),
+        sleep,
+      ),
+      input.trust,
     );
-    const match = matchPostedFindings({
-      findings: input.allFindings,
-      posted,
-      headSha: input.headSha,
-      owners: input.owners,
-    });
-    const stillFreshIds = new Set(match.fresh.map((finding) => finding.id));
-    return pending.filter((finding) => stillFreshIds.has(finding.id));
+    return pending.filter(
+      (finding) =>
+        findOwnComment(comments, finding, input.headSha) === undefined,
+    );
   } catch (error) {
     log(
       `could not read the posted findings (${(error as Error).message}) — the batch is not sent again`,
@@ -3189,16 +3177,9 @@ export async function resolveInlinePostPlan(input: {
   // alone until the closing PATCH.
   existingSummaryId: number | null;
   summaryBody: string | null;
-  // The FULL finding list the plan matched against — threaded through to
-  // postPrReview's 422 recovery so it can re-match with the SAME finding
-  // set the plan used, never a narrower one (CRIT-A, verify-report-pr3
-  // #3305: re-matching a subset can dissolve a tie the plan already
-  // resolved). See ReviewSubmissionOutcome's WHY in pr/pr.ts.
+  // The finding list the plan matched, each at the line its comment is posted on.
   findingRefs: PrHeroFindingRef[];
   posted: PostedFindingComment[];
-  // Who owns each earlier thread, threaded to postPrReview's 422 re-match so
-  // it decides as the plan did. Undefined when the plan matched on position.
-  owners: ThreadOwners | undefined;
   // The newest re-review closing comment already on the PR, hidden once this
   // run closes. Older ones were hidden by the runs that followed them.
   priorClosingCommentId: number | null;
@@ -3241,12 +3222,10 @@ export async function resolveInlinePostPlan(input: {
       tier: f.tier,
       proof_refs: f.proof_refs,
     };
-    // Resolve here, not only inside buildPostPlan: postPrReview's 422
-    // rematch uses this same list as `allFindings`, and CRIT-A requires
-    // that rematch to see the SAME lines the plan matched against. A
-    // re-anchored 544→938 finding compared at 544 against a comment stored
-    // at 938 would miss the persist and duplicate. Original order is
-    // load-bearing (a persist-first reorder dissolves the CRIT-A tie).
+    // Resolve here, not only inside buildPostPlan: the state rows and the thread
+    // owners read the line the comment sits on. A re-anchored 544→938 finding
+    // compared at 544 against a comment stored at 938 would miss the persist and
+    // duplicate. Original order is load-bearing: the matcher is greedy.
     const postLine = resolvePostLine(ref, anchors);
     return postLine === undefined ? ref : { ...ref, line: postLine };
   });
@@ -3293,7 +3272,6 @@ export async function resolveInlinePostPlan(input: {
     summaryBody,
     findingRefs,
     posted,
-    owners,
     priorClosingCommentId,
   };
 }
@@ -3505,7 +3483,6 @@ export async function postInlineFindings(input: {
     summaryBody,
     findingRefs,
     posted,
-    owners,
     priorClosingCommentId,
   } = await resolveInlinePostPlan(input);
   const previousState =
@@ -3904,13 +3881,6 @@ export async function postInlineFindings(input: {
     pr,
     headSha,
     findings: reviewFindings,
-    // The FULL finding list, not just `reviewFindings` — see
-    // ReviewSubmissionOutcome's WHY in pr/pr.ts (CRIT-A, verify-report-pr3
-    // #3305). This is exactly the line a caller could silently narrow and
-    // reintroduce the tie-dissolution bug; test/cli.test.ts's tie-repro
-    // fails if this is ever swapped back to `reviewFindings`.
-    allFindings: findingRefs,
-    owners,
     webUrl,
     trust,
     spawnFn,
@@ -3966,7 +3936,7 @@ export async function postInlineFindings(input: {
   }
   // WHY re-read before demoting: a POST that timed out may have landed, and
   // demoting it too would show the finding twice (a thread and a summary entry).
-  // Same check as the batch review's CRIT-A recovery: match by marker. A failed
+  // Same check as the batch review's recovery (findOwnComment). A failed
   // re-read demotes them all, which never drops a finding.
   if (fileLevelFailed.length > 0) {
     let landed: PrReviewComment[] = [];
@@ -3982,17 +3952,7 @@ export async function postInlineFindings(input: {
       landed = [];
     }
     for (const { finding, error } of fileLevelFailed) {
-      const fingerprint = claimFingerprint(finding.claim);
-      const match = landed.find((c) => {
-        const marker = parseFindingMarker(c.body);
-        return (
-          marker !== null &&
-          marker.path === finding.path &&
-          marker.line === finding.line &&
-          marker.headSha === headSha &&
-          marker.c === fingerprint
-        );
-      });
+      const match = findOwnComment(landed, finding, headSha);
       if (match !== undefined) {
         fileLevelPosted(finding, match.id);
         continue;
@@ -4362,17 +4322,7 @@ async function buildCommentUrlMap(input: {
     }
     const freshReview = markerAuthoredComments(reviewComments, input.trust);
     for (const finding of input.freshlyPostedReview) {
-      const fingerprint = claimFingerprint(finding.claim);
-      const match = freshReview.find((c) => {
-        const marker = parseFindingMarker(c.body);
-        return (
-          marker !== null &&
-          marker.path === finding.path &&
-          marker.line === finding.line &&
-          marker.headSha === headSha &&
-          marker.c === fingerprint
-        );
-      });
+      const match = findOwnComment(freshReview, finding, headSha);
       if (match) {
         urls.set(finding.id, findingCommentUrl(webUrl, pr, "review", match.id));
       }

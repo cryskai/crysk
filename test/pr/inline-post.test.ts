@@ -802,11 +802,7 @@ describe("postInlineFindings — the 422 recovery never drops a finding", () => 
   // Mirrors verify-report-pr2 (#3296)'s CRIT-1 repro at THIS composition
   // layer: a prior comment already claimed by a PERSISTING finding must not
   // become available to swallow a DIFFERENT, genuinely fresh finding during
-  // the 422 recovery. Proven by mutation (Method, per the brief): with
-  // `allFindings` narrowed back to just the review-submission subset
-  // (`reviewFindings`) in postInlineFindings, this test's assertion on
-  // `droppedFindingIds` / F002 in the summary Outside Diff fails (F002
-  // disappears from both channels); reverted after observing the failure.
+  // the 422 recovery: only the finding's own marker proves that it is posted.
   test("a claimed comment does not swallow a fresh finding on 422", async () => {
     const claimedMarker = findingMarker({
       path: "src/a.ts",
@@ -3365,79 +3361,85 @@ describe("postInlineFindings — the state block carries a re-review's fresh fin
   });
 
   // Every finding is inline, so there is nothing to compact: the links of the PATCH take the body over
-  // the limit, and the state block has to drop advisory priors. The finding state handed to the
-  // caller must be the one that was written.
-  test("links that take the PATCH over the limit drop advisory priors, with no finding outside the diff", async () => {
-    const findings = Array.from({ length: 70 }, (_, i) =>
-      finding({
-        id: `F${String(i + 1).padStart(3, "0")}`,
-        path: "src/a.ts",
-        line: i + 1,
-        tier: "advisory",
-        severity: "WARNING",
-        claim: `claim ${i} ${"z".repeat(100)}`,
-      }),
-    );
-    const live = Array.from({ length: 150 }, (_, i) => ({
-      ...stateFinding({
-        id: `R${String(i + 1).padStart(3, "0")}`,
-        sev: "WARNING",
-        tier: "advisory",
-        channel: "inline",
-        locs: [`src/b.ts:${(i + 1) * 20}`],
-        claim: `prior ${i} ${"y".repeat(100)}`,
-      }),
-      status: "carried" as const,
-    }));
-    const rows = findings.map((f, i) => ({
-      id: 700 + i,
-      user: "pr-hero",
-      body: `${findingMarker({ path: f.path, line: f.line, headSha: HEAD, claim: f.claim })}\n${f.claim}`,
-      path: f.path,
-      line: f.line,
-      original_line: f.line,
-      in_reply_to_id: null,
-    }));
-    const { spawnFn, calls } = makeFakeGh([
-      headRefOidScript(HEAD),
-      {
-        match: ["issues/42/comments", "--paginate"],
-        response: {
-          stdout: ndjson([
-            {
-              id: 1,
-              user: "pr-hero",
-              body: `<!-- pr-hero-report head=${OLD_HEAD} -->\n## pr-hero review`,
-            },
-          ]),
+  // the limit. Advisory claims shorten first, and only when that is not enough are advisory priors
+  // dropped. The finding state handed to the caller must be the one that was written.
+  test.each([
+    { priors: 150, claim: 100, dropped: true },
+    { priors: 50, claim: 410, dropped: false },
+  ])(
+    "links take the PATCH over the limit: $priors priors with $claim-character claims, rows dropped: $dropped",
+    async ({ priors, claim: claimLength, dropped }) => {
+      const findings = Array.from({ length: 70 }, (_, i) =>
+        finding({
+          id: `F${String(i + 1).padStart(3, "0")}`,
+          path: "src/a.ts",
+          line: i + 1,
+          tier: "advisory",
+          severity: "WARNING",
+          claim: `claim ${i} ${"z".repeat(100)}`,
+        }),
+      );
+      const live = Array.from({ length: priors }, (_, i) => ({
+        ...stateFinding({
+          id: `R${String(i + 1).padStart(3, "0")}`,
+          sev: "WARNING",
+          tier: "advisory",
+          channel: "inline",
+          locs: [`src/b.ts:${(i + 1) * 20}`],
+          claim: `prior ${i} ${"y".repeat(claimLength)}`,
+        }),
+        status: "carried" as const,
+      }));
+      const rows = findings.map((f, i) => ({
+        id: 700 + i,
+        user: "pr-hero",
+        body: `${findingMarker({ path: f.path, line: f.line, headSha: HEAD, claim: f.claim })}\n${f.claim}`,
+        path: f.path,
+        line: f.line,
+        original_line: f.line,
+        in_reply_to_id: null,
+      }));
+      const { spawnFn, calls } = makeFakeGh([
+        headRefOidScript(HEAD),
+        {
+          match: ["issues/42/comments", "--paginate"],
+          response: {
+            stdout: ndjson([
+              {
+                id: 1,
+                user: "pr-hero",
+                body: `<!-- pr-hero-report head=${OLD_HEAD} -->\n## pr-hero review`,
+              },
+            ]),
+          },
         },
-      },
-      {
-        match: ["pulls/42/comments", "--paginate"],
-        responses: [{ stdout: "" }, { stdout: ndjson(rows) }],
-      },
-    ]);
-    const outcome = await postInlineFindings({
-      trust: FIXTURE_MARKER_TRUST,
-      operatorRoot: OPERATOR_ROOT,
-      pr: 42,
-      headSha: HEAD,
-      doc: doc({ findings }),
-      diffPatch: diffAddingLines("src/a.ts", 100),
-      webUrl: "https://github.com/an-organization/a-repository",
-      spawnFn,
-      sleepFn: async () => {},
-      rereview: reviewProvenance(live),
-      rereviewPriors: [],
-    });
-    expect(outcome.outsideDiffCount).toBe(0);
-    const patch = summaryStdins(calls).at(-1) ?? "";
-    expect(patch).toContain("#discussion_r769");
-    expect(patch.length).toBeLessThanOrEqual(65536);
-    const written = parseStateBlock(patch)?.findings.map((f) => f.id) ?? [];
-    expect(written.length).toBeLessThan(findings.length + live.length);
-    expect(outcome.findingState?.open.map((row) => row.id)).toEqual(written);
-  });
+        {
+          match: ["pulls/42/comments", "--paginate"],
+          responses: [{ stdout: "" }, { stdout: ndjson(rows) }],
+        },
+      ]);
+      const outcome = await postInlineFindings({
+        trust: FIXTURE_MARKER_TRUST,
+        operatorRoot: OPERATOR_ROOT,
+        pr: 42,
+        headSha: HEAD,
+        doc: doc({ findings }),
+        diffPatch: diffAddingLines("src/a.ts", 100),
+        webUrl: "https://github.com/an-organization/a-repository",
+        spawnFn,
+        sleepFn: async () => {},
+        rereview: reviewProvenance(live),
+        rereviewPriors: [],
+      });
+      expect(outcome.outsideDiffCount).toBe(0);
+      const patch = summaryStdins(calls).at(-1) ?? "";
+      expect(patch).toContain("#discussion_r769");
+      expect(patch.length).toBeLessThanOrEqual(65536);
+      const written = parseStateBlock(patch)?.findings.map((f) => f.id) ?? [];
+      expect(written.length < findings.length + live.length).toBe(dropped);
+      expect(outcome.findingState?.open.map((row) => row.id)).toEqual(written);
+    },
+  );
 });
 
 // The summary's own counter, end to end: postInlineFindings writes it into the
@@ -4715,6 +4717,94 @@ describe("postInlineFindings — a new finding never takes another finding's thr
 // C6: the summary create is retried, a link read that fails costs only the links, a demoted batch
 // keeps the links of the batches GitHub took, and a large first review fits the comment limit.
 describe("postInlineFindings — retries and batches (C6)", () => {
+  // F001 is outside the diff's lines, so it has no review comment, and it sits within the matcher's
+  // window of F004. Reading the PR back by nearness gave F001 the comment F004 had just got, and
+  // F004 was sent a second time.
+  test("a 502 that landed posts nothing twice when a neighbour has no comment of its own", async () => {
+    const findings = [23, 18, 19, 20].map((line, i) =>
+      finding({
+        id: `F00${i + 1}`,
+        path: "src/a.ts",
+        line,
+        claim: `adjacent claim ${i}`,
+      }),
+    );
+    const landed = findings.slice(1).map((f, i) => ({
+      id: 700 + i,
+      user: "pr-hero",
+      body: `${findingMarker({ path: f.path, line: f.line, headSha: HEAD, claim: f.claim })}\n${f.claim}`,
+      path: f.path,
+      line: f.line,
+      original_line: f.line,
+      in_reply_to_id: null,
+    }));
+    const { spawnFn, calls } = makeFakeGh([
+      headRefOidScript(HEAD),
+      { match: ["issues/42/comments", "--paginate"], response: { stdout: "" } },
+      {
+        match: ["pulls/42/comments", "--paginate"],
+        responses: [{ stdout: "" }, { stdout: ndjson(landed) }],
+      },
+      {
+        match: ["pulls/42/reviews"],
+        response: { stderr: "gh: Server Error (HTTP 502)", exitCode: 1 },
+      },
+    ]);
+    const outcome = await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({ findings }),
+      diffPatch: diffAddingLines("src/a.ts", 20),
+      webUrl: undefined,
+      spawnFn,
+      sleepFn: async () => {},
+    });
+    expect(
+      calls.filter((c) => c.argv.join(" ").includes("pulls/42/reviews")),
+    ).toHaveLength(1);
+    expect(outcome.reviewOutcome).toBe("posted");
+    expect(outcome.droppedFindingIds).toEqual([]);
+  });
+
+  // The read before the first write: one 503 here used to end a paid review with nothing posted.
+  test.each(["issues/42/comments", "pulls/42/comments"])(
+    "a 503 on the first read of %s is read again, and the review posts",
+    async (endpoint) => {
+      const empty = emptyCommentScript().filter(
+        (entry) => !entry.match.includes(endpoint),
+      );
+      const { spawnFn, calls } = makeFakeGh([
+        {
+          match: [endpoint, "--paginate"],
+          responses: [
+            { stderr: "gh: No server is available (HTTP 503)", exitCode: 1 },
+            { stdout: "" },
+          ],
+        },
+        ...empty,
+      ]);
+      const sleeps: number[] = [];
+      const outcome = await postInlineFindings({
+        trust: FIXTURE_MARKER_TRUST,
+        operatorRoot: OPERATOR_ROOT,
+        pr: 42,
+        headSha: HEAD,
+        doc: doc({ findings: [] }),
+        diffPatch: diffAddingLines("src/a.ts", 20),
+        webUrl: undefined,
+        spawnFn,
+        sleepFn: async (ms) => {
+          sleeps.push(ms);
+        },
+      });
+      expect(sleeps).toEqual([10_000]);
+      expect(outcome.summary.action).toBe("created");
+      expect(summaryStdins(calls)).toHaveLength(2);
+    },
+  );
+
   const SUMMARY_UNAVAILABLE: ScriptedResponse = {
     stderr: "gh: Service Unavailable (HTTP 503)",
     exitCode: 1,

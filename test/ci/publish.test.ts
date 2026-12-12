@@ -2416,6 +2416,24 @@ describe("runPublish — the shell", () => {
     expect(run.summary).toContain("<sub>CRYSK-INSTALL-FAILED · ");
   });
 
+  test("a GitHub failure while posting names GitHub and the status, not an unclassified error", () => {
+    const run = runPublishIn({
+      record: record(),
+      cliStarted: true,
+      cliRecord: {
+        v: 1,
+        outcome: "error",
+        cls: { kind: "github", status: 503 },
+        params: { step: "posting the review" },
+      },
+    });
+    expect(run.exitCode).toBe(0);
+    expect(run.stdout).toContain(
+      "::error title=crysk CRYSK-GITHUB-UNAVAILABLE::",
+    );
+    expect(run.stdout).toContain("HTTP 503");
+  });
+
   test("the commit status is posted before the comment", () => {
     const run = runPublishIn({ record: record() });
     const firstStatus = run.calls.findIndex((call) =>

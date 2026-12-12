@@ -23,6 +23,7 @@ import {
   parseStateBlock,
   renderStateBlock,
   type StateFinding,
+  shortenAdvisoryClaims,
   stateFinding,
   unresolvedBlockingCount,
 } from "#rereview/state";
@@ -588,5 +589,42 @@ describe("a redacted claim keeps the materiality guard closed", () => {
     expect(unresolvedBlockingCount([survivor] as never, [row] as never)).toBe(
       1,
     );
+  });
+});
+
+describe("shortenAdvisoryClaims", () => {
+  const long = `starts here ${"x".repeat(400)}`;
+  const row = (over: Partial<Parameters<typeof stateFinding>[0]>) => ({
+    ...stateFinding({
+      id: "R001",
+      sev: "WARNING",
+      tier: "advisory",
+      channel: "inline",
+      locs: ["src/a.ts:10"],
+      claim: long,
+      ...over,
+    }),
+    status: "carried" as const,
+  });
+
+  test("an inline advisory row keeps everything but the tail of its claim", () => {
+    const before = row({});
+    const [after] = shortenAdvisoryClaims([before]);
+    expect(after).toEqual({ ...before, claim: `${long.slice(0, 159)}…` });
+  });
+
+  test("a blocking row, an outside row and a short claim come out as they were", () => {
+    const rows = [
+      row({ tier: "blocking", sev: "BLOCKER" }),
+      row({ channel: "outside" }),
+      row({ claim: "short" }),
+    ];
+    expect(shortenAdvisoryClaims(rows)).toEqual(rows);
+  });
+
+  test("a secret at the cut is redacted whole, never left as half a secret", () => {
+    const claim = `${"x".repeat(130)} logs postgres://auth:pw12345secret@db in the response ${"y".repeat(100)}`;
+    const [after] = shortenAdvisoryClaims([row({ claim })]);
+    expect(after?.claim).not.toContain("pw1");
   });
 });
