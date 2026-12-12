@@ -53,6 +53,7 @@ import {
   mergeStateFindings,
   parseStateBlock,
   renderStateBlock,
+  shortenAdvisoryClaims,
   stateBlockBudget,
 } from "#rereview/state";
 import type { Finding, FindingsDocument } from "#review/findings";
@@ -3796,17 +3797,26 @@ export async function postInlineFindings(input: {
         body = render(merged, from);
         if (body.length <= GITHUB_ISSUE_COMMENT_MAX) break;
       }
-      // S1b — only when every entry is compacted and the body still does not
-      // fit does the state shrink: re-merge with the same inputs and a budget
-      // sized from the fully compacted body without its state block. The ids
-      // and hw are budget-independent, and only advisory rows can be dropped.
+      // WHY shorter claims before dropping rows: a shortened row is still a finding the next review
+      // knows, and a dropped one is not.
+      const shortClaims = (from: MergedState | undefined) =>
+        from === undefined
+          ? undefined
+          : { ...from, rows: shortenAdvisoryClaims(from.rows) };
+      if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
+        state = shortClaims(merged);
+        body = render(state, 0);
+      }
+      // S1b — only when that is not enough does the state lose rows: re-merge
+      // with the same inputs and a budget sized from the fully compacted body
+      // without its state block. The ids and hw are budget-independent, and
+      // only advisory prior rows can be dropped.
       if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
         const bodyWithoutState = render(undefined, 0);
-        const reMerged = mergeStateWithBudget(
-          stateBlockBudget(bodyWithoutState.length),
+        state = shortClaims(
+          mergeStateWithBudget(stateBlockBudget(bodyWithoutState.length)),
         );
-        body = render(reMerged, 0);
-        state = reMerged;
+        body = render(state, 0);
       }
       if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
         process.stdout.write(

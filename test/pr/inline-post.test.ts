@@ -3324,6 +3324,46 @@ describe("postInlineFindings — the state block carries a re-review's fresh fin
     );
   });
 
+  // This run's own findings are never dropped from the state block, so a review with many inline
+  // findings passed the limit with nothing left to drop, and GitHub refuses such a summary.
+  test("a review with many inline findings fits: advisory claims shorten, every row and every blocking claim stays", async () => {
+    const findings = Array.from({ length: 90 }, (_, i) =>
+      finding({
+        id: `F${String(i + 1).padStart(3, "0")}`,
+        path: "src/a.ts",
+        line: i + 1,
+        tier: i < 10 ? "blocking" : "advisory",
+        severity: i < 10 ? "BLOCKER" : "WARNING",
+        claim: `claim ${i} ${"z".repeat(670)}`,
+      }),
+    );
+    const { spawnFn, calls } = makeFakeGh(emptyCommentScript());
+    await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({ findings }),
+      diffPatch: diffAddingLines("src/a.ts", 100),
+      webUrl: undefined,
+      spawnFn,
+      sleepFn: async () => {},
+    });
+    const bodies = summaryStdins(calls);
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      expect(body.length).toBeLessThanOrEqual(65536);
+      const rows = parseStateBlock(body)?.findings ?? [];
+      expect(rows.map((r) => r.c)).toEqual(
+        findings.map((f) => claimFingerprint(f.claim)),
+      );
+      expect(rows.slice(0, 10).map((r) => r.claim)).toEqual(
+        findings.slice(0, 10).map((f) => f.claim),
+      );
+      expect(rows[10]?.claim).toHaveLength(160);
+    }
+  });
+
   // Every finding is inline, so there is nothing to compact: the links of the PATCH take the body over
   // the limit, and the state block has to drop advisory priors. The finding state handed to the
   // caller must be the one that was written.
@@ -3338,14 +3378,14 @@ describe("postInlineFindings — the state block carries a re-review's fresh fin
         claim: `claim ${i} ${"z".repeat(100)}`,
       }),
     );
-    const live = Array.from({ length: 80 }, (_, i) => ({
+    const live = Array.from({ length: 150 }, (_, i) => ({
       ...stateFinding({
         id: `R${String(i + 1).padStart(3, "0")}`,
         sev: "WARNING",
         tier: "advisory",
         channel: "inline",
         locs: [`src/b.ts:${(i + 1) * 20}`],
-        claim: `prior ${i} ${"y".repeat(400)}`,
+        claim: `prior ${i} ${"y".repeat(100)}`,
       }),
       status: "carried" as const,
     }));
