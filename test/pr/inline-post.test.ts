@@ -802,11 +802,7 @@ describe("postInlineFindings — the 422 recovery never drops a finding", () => 
   // Mirrors verify-report-pr2 (#3296)'s CRIT-1 repro at THIS composition
   // layer: a prior comment already claimed by a PERSISTING finding must not
   // become available to swallow a DIFFERENT, genuinely fresh finding during
-  // the 422 recovery. Proven by mutation (Method, per the brief): with
-  // `allFindings` narrowed back to just the review-submission subset
-  // (`reviewFindings`) in postInlineFindings, this test's assertion on
-  // `droppedFindingIds` / F002 in the summary Outside Diff fails (F002
-  // disappears from both channels); reverted after observing the failure.
+  // the 422 recovery: only the finding's own marker proves that it is posted.
   test("a claimed comment does not swallow a fresh finding on 422", async () => {
     const claimedMarker = findingMarker({
       path: "src/a.ts",
@@ -3323,6 +3319,281 @@ describe("postInlineFindings — the state block carries a re-review's fresh fin
       8,
     );
   });
+
+  // This run's own findings are never dropped from the state block, so a review with many inline
+  // findings passed the limit with nothing left to drop, and GitHub refuses such a summary.
+  test("a review with many inline findings fits: advisory claims shorten, every row and every blocking claim stays", async () => {
+    const findings = Array.from({ length: 90 }, (_, i) =>
+      finding({
+        id: `F${String(i + 1).padStart(3, "0")}`,
+        path: "src/a.ts",
+        line: i + 1,
+        tier: i < 10 ? "blocking" : "advisory",
+        severity: i < 10 ? "BLOCKER" : "WARNING",
+        claim: `claim ${i} ${"z".repeat(670)}`,
+      }),
+    );
+    const { spawnFn, calls } = makeFakeGh(emptyCommentScript());
+    await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({ findings }),
+      diffPatch: diffAddingLines("src/a.ts", 100),
+      webUrl: undefined,
+      spawnFn,
+      sleepFn: async () => {},
+    });
+    const bodies = summaryStdins(calls);
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      expect(body.length).toBeLessThanOrEqual(65536);
+      const rows = parseStateBlock(body)?.findings ?? [];
+      expect(rows.map((r) => r.c)).toEqual(
+        findings.map((f) => claimFingerprint(f.claim)),
+      );
+      expect(rows.slice(0, 10).map((r) => r.claim)).toEqual(
+        findings.slice(0, 10).map((f) => f.claim),
+      );
+      expect(rows[10]?.claim).toHaveLength(160);
+    }
+  });
+
+  // The next review reads the block back as its priors. A shortened claim no longer hashes to the
+  // fingerprint of its comment, so the stored `c` has to carry the binding through that round trip.
+  test("the next review reads the shortened rows back with their ids, fingerprints and comments", async () => {
+    const findings = Array.from({ length: 90 }, (_, i) =>
+      finding({
+        id: `F${String(i + 1).padStart(3, "0")}`,
+        path: "src/a.ts",
+        // Far enough apart that no finding can take a neighbour's row.
+        line: i * 20 + 1,
+        tier: "advisory",
+        severity: "WARNING",
+        claim: `claim ${i} ${"z".repeat(670)}`,
+      }),
+    );
+    const post = async (
+      headSha: string,
+      live: Finding[],
+      script: ScriptEntry[],
+      rereview?: RereviewProvenance,
+    ) => {
+      const { spawnFn, calls } = makeFakeGh(script);
+      await postInlineFindings({
+        trust: FIXTURE_MARKER_TRUST,
+        operatorRoot: OPERATOR_ROOT,
+        pr: 42,
+        headSha,
+        doc: { ...doc({ findings: live }), head_sha: headSha },
+        diffPatch: diffAddingLines("src/a.ts", 1800),
+        webUrl: undefined,
+        spawnFn,
+        sleepFn: async () => {},
+        ...(rereview === undefined ? {} : { rereview, rereviewPriors: [] }),
+      });
+      return { body: summaryStdins(calls).at(-1) ?? "", calls };
+    };
+    const first = await post(OLD_HEAD, findings, emptyCommentScript(OLD_HEAD));
+    const before = parseStateBlock(first.body)?.findings ?? [];
+    expect(before).toHaveLength(90);
+    expect(before.every((row) => row.claim.length === 160)).toBe(true);
+
+    const priors = priorsFromStateFindings(before);
+    const { live } = assembleLive({
+      priors,
+      settled: priors.map((prior) => ({
+        id: prior.id,
+        status: "carried" as const,
+        locs: [...prior.locs],
+        renamed: false,
+      })),
+      verifyVerdicts: new Map(),
+    });
+    const threads = findings.map((f, i) => ({
+      id: 700 + i,
+      user: "pr-hero",
+      body: `${findingMarker({ path: f.path, line: f.line, headSha: OLD_HEAD, claim: f.claim })}\n${f.claim}`,
+      path: f.path,
+      line: f.line,
+      original_line: f.line,
+      in_reply_to_id: null,
+    }));
+    // The second review finds one of them again, word for word.
+    const second = await post(
+      HEAD,
+      findings.slice(40, 41),
+      [
+        headRefOidScript(HEAD),
+        {
+          match: ["issues/42/comments", "--paginate"],
+          response: {
+            stdout: ndjson([{ id: 1, user: "pr-hero", body: first.body }]),
+          },
+        },
+        {
+          match: ["pulls/42/comments", "--paginate"],
+          response: { stdout: ndjson(threads) },
+        },
+      ],
+      reviewProvenance(live),
+    );
+    const after = parseStateBlock(second.body)?.findings ?? [];
+    expect(after.map((row) => [row.id, row.c])).toEqual(
+      before.map((row) => [row.id, row.c]),
+    );
+    expect(after.filter((_, i) => i !== 40).map((row) => row.claim)).toEqual(
+      before.filter((_, i) => i !== 40).map((row) => row.claim),
+    );
+    // Nothing is posted again, and no thread gets a claim-update reply.
+    expect(
+      second.calls.filter(
+        (call) =>
+          /pulls\/42\/(reviews|comments)/.test(call.argv.join(" ")) &&
+          !call.argv.includes("--paginate"),
+      ),
+    ).toEqual([]);
+  });
+
+  // GitHub takes the first batch and rejects the rest, so most findings have no comment. Their rows
+  // must say so, and keep their text while shortening the others makes the summary fit.
+  test.each([
+    { total: 70, taken: 60, keptFull: true },
+    { total: 90, taken: 0, keptFull: false },
+  ])(
+    "of $total findings GitHub takes $taken: the rest are outside rows, full text kept: $keptFull",
+    async ({ total, taken, keptFull }) => {
+      const findings = Array.from({ length: total }, (_, i) =>
+        finding({
+          id: `F${String(i + 1).padStart(3, "0")}`,
+          path: "src/a.ts",
+          line: i + 1,
+          tier: "advisory",
+          severity: "WARNING",
+          claim: `claim ${i} ${"z".repeat(670)}`,
+        }),
+      );
+      const rejected = {
+        stderr: "gh: Unprocessable Entity (HTTP 422)",
+        exitCode: 1,
+      };
+      const { spawnFn, calls } = makeFakeGh([
+        {
+          match: ["pulls/42/reviews"],
+          responses: [
+            ...Array.from({ length: taken / 20 }, () => ({ stdout: "{}" })),
+            rejected,
+          ],
+        },
+        ...emptyCommentScript(),
+      ]);
+      await postInlineFindings({
+        trust: FIXTURE_MARKER_TRUST,
+        operatorRoot: OPERATOR_ROOT,
+        pr: 42,
+        headSha: HEAD,
+        doc: doc({ findings }),
+        diffPatch: diffAddingLines("src/a.ts", 100),
+        webUrl: undefined,
+        spawnFn,
+        sleepFn: async () => {},
+      });
+      const patch = summaryStdins(calls).at(-1) ?? "";
+      expect(patch.length).toBeLessThanOrEqual(65536);
+      const rows = parseStateBlock(patch)?.findings ?? [];
+      expect(rows.map((r) => r.channel)).toEqual(
+        findings.map((_, i) => (i < taken ? "inline" : "outside")),
+      );
+      expect(
+        rows.slice(taken).every((r, i) => {
+          const full = findings[taken + i]?.claim;
+          return (r.claim === full) === keptFull;
+        }),
+      ).toBe(true);
+    },
+  );
+
+  // Every finding is inline, so there is nothing to compact: the links of the PATCH take the body over
+  // the limit. Advisory claims shorten first, and only when that is not enough are advisory priors
+  // dropped. The finding state handed to the caller must be the one that was written.
+  test.each([
+    { priors: 150, claim: 100, dropped: true },
+    { priors: 50, claim: 410, dropped: false },
+  ])(
+    "links take the PATCH over the limit: $priors priors with $claim-character claims, rows dropped: $dropped",
+    async ({ priors, claim: claimLength, dropped }) => {
+      const findings = Array.from({ length: 70 }, (_, i) =>
+        finding({
+          id: `F${String(i + 1).padStart(3, "0")}`,
+          path: "src/a.ts",
+          line: i + 1,
+          tier: "advisory",
+          severity: "WARNING",
+          claim: `claim ${i} ${"z".repeat(100)}`,
+        }),
+      );
+      const live = Array.from({ length: priors }, (_, i) => ({
+        ...stateFinding({
+          id: `R${String(i + 1).padStart(3, "0")}`,
+          sev: "WARNING",
+          tier: "advisory",
+          channel: "inline",
+          locs: [`src/b.ts:${(i + 1) * 20}`],
+          claim: `prior ${i} ${"y".repeat(claimLength)}`,
+        }),
+        status: "carried" as const,
+      }));
+      const rows = findings.map((f, i) => ({
+        id: 700 + i,
+        user: "pr-hero",
+        body: `${findingMarker({ path: f.path, line: f.line, headSha: HEAD, claim: f.claim })}\n${f.claim}`,
+        path: f.path,
+        line: f.line,
+        original_line: f.line,
+        in_reply_to_id: null,
+      }));
+      const { spawnFn, calls } = makeFakeGh([
+        headRefOidScript(HEAD),
+        {
+          match: ["issues/42/comments", "--paginate"],
+          response: {
+            stdout: ndjson([
+              {
+                id: 1,
+                user: "pr-hero",
+                body: `<!-- pr-hero-report head=${OLD_HEAD} -->\n## pr-hero review`,
+              },
+            ]),
+          },
+        },
+        {
+          match: ["pulls/42/comments", "--paginate"],
+          responses: [{ stdout: "" }, { stdout: ndjson(rows) }],
+        },
+      ]);
+      const outcome = await postInlineFindings({
+        trust: FIXTURE_MARKER_TRUST,
+        operatorRoot: OPERATOR_ROOT,
+        pr: 42,
+        headSha: HEAD,
+        doc: doc({ findings }),
+        diffPatch: diffAddingLines("src/a.ts", 100),
+        webUrl: "https://github.com/an-organization/a-repository",
+        spawnFn,
+        sleepFn: async () => {},
+        rereview: reviewProvenance(live),
+        rereviewPriors: [],
+      });
+      expect(outcome.outsideDiffCount).toBe(0);
+      const patch = summaryStdins(calls).at(-1) ?? "";
+      expect(patch).toContain("#discussion_r769");
+      expect(patch.length).toBeLessThanOrEqual(65536);
+      const written = parseStateBlock(patch)?.findings.map((f) => f.id) ?? [];
+      expect(written.length < findings.length + live.length).toBe(dropped);
+      expect(outcome.findingState?.open.map((row) => row.id)).toEqual(written);
+    },
+  );
 });
 
 // The summary's own counter, end to end: postInlineFindings writes it into the
@@ -4595,4 +4866,353 @@ describe("postInlineFindings — a new finding never takes another finding's thr
       expect(byId.get("R002")).toBe(500);
     });
   }
+});
+
+// C6: the summary create is retried, a link read that fails costs only the links, a demoted batch
+// keeps the links of the batches GitHub took, and a large first review fits the comment limit.
+describe("postInlineFindings — retries and batches (C6)", () => {
+  // F001 is outside the diff's lines, so it has no review comment, and it sits within the matcher's
+  // window of F004. Reading the PR back by nearness gave F001 the comment F004 had just got, and
+  // F004 was sent a second time.
+  test("a 502 that landed posts nothing twice when a neighbour has no comment of its own", async () => {
+    const findings = [23, 18, 19, 20].map((line, i) =>
+      finding({
+        id: `F00${i + 1}`,
+        path: "src/a.ts",
+        line,
+        claim: `adjacent claim ${i}`,
+      }),
+    );
+    const landed = findings.slice(1).map((f, i) => ({
+      id: 700 + i,
+      user: "pr-hero",
+      body: `${findingMarker({ path: f.path, line: f.line, headSha: HEAD, claim: f.claim })}\n${f.claim}`,
+      path: f.path,
+      line: f.line,
+      original_line: f.line,
+      in_reply_to_id: null,
+    }));
+    const { spawnFn, calls } = makeFakeGh([
+      headRefOidScript(HEAD),
+      { match: ["issues/42/comments", "--paginate"], response: { stdout: "" } },
+      {
+        match: ["pulls/42/comments", "--paginate"],
+        responses: [{ stdout: "" }, { stdout: ndjson(landed) }],
+      },
+      {
+        match: ["pulls/42/reviews"],
+        response: { stderr: "gh: Server Error (HTTP 502)", exitCode: 1 },
+      },
+    ]);
+    const outcome = await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({ findings }),
+      diffPatch: diffAddingLines("src/a.ts", 20),
+      webUrl: undefined,
+      spawnFn,
+      sleepFn: async () => {},
+    });
+    expect(
+      calls.filter((c) => c.argv.join(" ").includes("pulls/42/reviews")),
+    ).toHaveLength(1);
+    expect(outcome.reviewOutcome).toBe("posted");
+    expect(outcome.droppedFindingIds).toEqual([]);
+  });
+
+  // The read before the first write: one 503 here used to end a paid review with nothing posted.
+  test.each(["issues/42/comments", "pulls/42/comments"])(
+    "a 503 on the first read of %s is read again, and the review posts",
+    async (endpoint) => {
+      const empty = emptyCommentScript().filter(
+        (entry) => !entry.match.includes(endpoint),
+      );
+      const { spawnFn, calls } = makeFakeGh([
+        {
+          match: [endpoint, "--paginate"],
+          responses: [
+            { stderr: "gh: No server is available (HTTP 503)", exitCode: 1 },
+            { stdout: "" },
+          ],
+        },
+        ...empty,
+      ]);
+      const sleeps: number[] = [];
+      const outcome = await postInlineFindings({
+        trust: FIXTURE_MARKER_TRUST,
+        operatorRoot: OPERATOR_ROOT,
+        pr: 42,
+        headSha: HEAD,
+        doc: doc({ findings: [] }),
+        diffPatch: diffAddingLines("src/a.ts", 20),
+        webUrl: undefined,
+        spawnFn,
+        sleepFn: async (ms) => {
+          sleeps.push(ms);
+        },
+      });
+      expect(sleeps).toEqual([10_000]);
+      expect(outcome.summary.action).toBe("created");
+      expect(summaryStdins(calls)).toHaveLength(2);
+    },
+  );
+
+  const SUMMARY_UNAVAILABLE: ScriptedResponse = {
+    stderr: "gh: Service Unavailable (HTTP 503)",
+    exitCode: 1,
+  };
+  const GITHUB_LIMIT = 65536;
+
+  function summaryCalls(calls: RecordedCall[]): RecordedCall[] {
+    return calls.filter(
+      (c) =>
+        c.argv.includes("POST") &&
+        c.argv.join(" ").includes("issues/42/comments"),
+    );
+  }
+
+  test("a summary create answered 503 without landing is tried again: one summary, posted on the second try", async () => {
+    const { spawnFn, calls } = makeFakeGh([
+      ...emptyCommentScript(),
+      {
+        match: ["--method", "POST", "issues/42/comments"],
+        responses: [
+          SUMMARY_UNAVAILABLE,
+          { stdout: JSON.stringify({ id: 555 }) },
+        ],
+      },
+    ]);
+    const sleeps: number[] = [];
+    await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({ findings: [] }),
+      diffPatch: diffAddingLines("src/a.ts", 20),
+      webUrl: undefined,
+      spawnFn,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    expect(summaryCalls(calls)).toHaveLength(2);
+    expect(sleeps).toEqual([10_000]);
+    // The summary the second try created is the one the closing PATCH updates.
+    const patches = calls.filter((c) => c.argv.includes("PATCH"));
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.argv.join(" ")).toContain("issues/comments/555");
+  });
+
+  test("a summary create answered 503 after it landed is found by the next try and PATCHed, not posted again", async () => {
+    const summaryBody = `<!-- crysk-report head=${HEAD} -->\nsummary`;
+    // GitHub stored the summary before it answered 503, so every list after the POST shows it. Until
+    // then the lists are empty, and the POST is the only write.
+    const before = makeFakeGh([
+      headRefOidScript(HEAD),
+      { match: ["issues/42/comments", "--paginate"], response: { stdout: "" } },
+      { match: ["pulls/42/comments", "--paginate"], response: { stdout: "" } },
+      {
+        match: ["--method", "POST", "issues/42/comments"],
+        response: SUMMARY_UNAVAILABLE,
+      },
+      // A PATCH answers with the comment it updated, as GitHub does.
+      {
+        match: ["issues/comments/555"],
+        response: { stdout: JSON.stringify({ id: 555 }) },
+      },
+    ]);
+    const after = makeFakeGh([
+      {
+        match: ["issues/42/comments", "--paginate"],
+        response: {
+          stdout: ndjson([{ id: 555, user: "pr-hero", body: summaryBody }]),
+        },
+      },
+    ]);
+    let landed = false;
+    const spawnFn = ((argv: string[], opts?: unknown) => {
+      const joined = argv.join(" ");
+      const listing =
+        argv.includes("--paginate") && joined.includes("issues/42/comments");
+      const fake = landed && listing ? after.spawnFn : before.spawnFn;
+      if (argv.includes("POST") && joined.includes("issues/42/comments"))
+        landed = true;
+      return (fake as unknown as (a: string[], o?: unknown) => unknown)(
+        argv,
+        opts,
+      );
+    }) as unknown as typeof Bun.spawn;
+    const calls = before.calls;
+    const sleeps: number[] = [];
+    await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({ findings: [] }),
+      diffPatch: diffAddingLines("src/a.ts", 20),
+      webUrl: undefined,
+      spawnFn,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    // One POST in all: the create that landed. The retry PATCHes the summary it found, and the closing
+    // PATCH updates the same comment.
+    expect(summaryCalls(calls)).toHaveLength(1);
+    expect(sleeps).toEqual([10_000]);
+    const patches = calls.filter((c) => c.argv.includes("PATCH"));
+    expect(patches).toHaveLength(2);
+    expect(
+      patches.every((c) => c.argv.join(" ").includes("issues/comments/555")),
+    ).toBe(true);
+  });
+
+  test("a link read that keeps failing after the review posted: the summary is still PATCHed, without links", async () => {
+    const finding1 = finding({ id: "F001", path: "src/a.ts", line: 10 });
+    const sleeps: number[] = [];
+    const { spawnFn, calls } = makeFakeGh([
+      headRefOidScript(HEAD),
+      { match: ["issues/42/comments", "--paginate"], response: { stdout: "" } },
+      {
+        // The first read is the plan's; every read after the review POST answers HTTP 500.
+        match: ["pulls/42/comments", "--paginate"],
+        responses: [
+          { stdout: "" },
+          { stderr: "gh: Server Error (HTTP 500)", exitCode: 1 },
+        ],
+      },
+      { match: ["pulls/42/reviews"], response: { stdout: "{}" } },
+    ]);
+    const outcome = await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({ findings: [finding1] }),
+      diffPatch: diffAddingLines("src/a.ts", 20),
+      webUrl: "https://github.com/o/r",
+      spawnFn,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    expect(outcome.reviewOutcome).toBe("posted");
+    expect(sleeps).toEqual([10_000, 30_000]);
+    const patches = calls.filter((c) => c.argv.includes("PATCH"));
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.stdin ?? "").toContain("crysk-report");
+    expect(patches[0]?.stdin ?? "").not.toContain("#discussion_r");
+  });
+
+  // Batch 1 (20 findings) lands. Batch 2 (5) is answered 422, so it is demoted. The summary keeps the
+  // links of batch 1 and lists batch 2 under Comments Outside Diff. Nothing is dropped.
+  test("batch 2 demoted: the summary links batch 1 and lists batch 2 under Comments Outside Diff, nothing dropped", async () => {
+    const findings = Array.from({ length: 25 }, (_, i) =>
+      finding({
+        id: `F${String(i + 1).padStart(3, "0")}`,
+        path: "src/a.ts",
+        line: 10 + i,
+        claim: `claim ${i}`,
+      }),
+    );
+    // What GitHub holds after batch 1: each comment carries its finding's marker, and the id links it.
+    const batch1Rows = findings.slice(0, 20).map((f, i) => ({
+      id: 1000 + i,
+      user: "pr-hero",
+      body: `${findingMarker({ path: f.path, line: f.line, headSha: HEAD, claim: f.claim })}\n${f.claim}`,
+      path: f.path,
+      line: f.line,
+      original_line: f.line,
+      in_reply_to_id: null,
+    }));
+    const { spawnFn, calls } = makeFakeGh([
+      headRefOidScript(HEAD),
+      { match: ["issues/42/comments", "--paginate"], response: { stdout: "" } },
+      {
+        // Read 1 is the plan's (nothing yet), reads 2 and 3 come after the POSTs (batch 1 is on the PR).
+        match: ["pulls/42/comments", "--paginate"],
+        responses: [{ stdout: "" }, { stdout: ndjson(batch1Rows) }],
+      },
+      {
+        match: ["pulls/42/reviews"],
+        responses: [
+          { stdout: "{}" },
+          { stderr: "gh: Unprocessable Entity (HTTP 422)", exitCode: 1 },
+        ],
+      },
+    ]);
+    const outcome = await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({ findings }),
+      diffPatch: diffAddingLines("src/a.ts", 40),
+      webUrl: "https://github.com/o/r",
+      spawnFn,
+      sleepFn: async () => {},
+    });
+    expect(outcome.droppedFindingIds).toEqual([]);
+    expect(outcome.outsideDiffCount).toBe(5);
+    const patch =
+      calls.filter((c) => c.argv.includes("PATCH")).at(-1)?.stdin ?? "";
+    // The headline and the table both link a finding, so the test counts distinct comment ids.
+    const linked = new Set(
+      [...patch.matchAll(/discussion_r(\d+)/g)].map((m) => Number(m[1])),
+    );
+    expect([...linked].sort((a, b) => a - b)).toEqual(
+      batch1Rows.map((row) => row.id),
+    );
+    const outsideAt = patch.indexOf("Comments Outside Diff");
+    expect(outsideAt).toBeGreaterThan(-1);
+    // The headline and the state block name every finding too, so the check reads only the Outside
+    // Diff section, which ends at the rule under it.
+    // Each claim is a line of its own, so the match is on whole lines ("claim 2" is inside "claim 20").
+    const outsideLines = patch
+      .slice(outsideAt, patch.indexOf("\n---", outsideAt))
+      .split("\n");
+    for (const f of findings.slice(20)) {
+      expect(outsideLines).toContain(f.claim);
+    }
+    for (const f of findings.slice(0, 20)) {
+      expect(outsideLines).not.toContain(f.claim);
+    }
+  });
+
+  // No finding is demoted, and the body is over GitHub's limit before the links are added. The
+  // create-first POST and the closing PATCH are both fitted to the limit.
+  test("a first review with no demotion whose body is over 65536: POST and PATCH are both within the limit", async () => {
+    const findings = Array.from({ length: 6 }, (_, i) =>
+      finding({
+        id: `F00${i + 1}`,
+        path: `src/other${i}.ts`,
+        line: 10 + i,
+        tier: "blocking",
+        severity: "BLOCKER",
+        claim: `claim ${i} ${"z".repeat(4500)}`,
+      }),
+    );
+    const { spawnFn, calls } = makeFakeGh(emptyCommentScript());
+    const outcome = await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({ findings }),
+      diffPatch: diffAddingLines("src/a.ts", 20),
+      webUrl: undefined,
+      spawnFn,
+    });
+    expect(outcome.reviewOutcome).toBe("posted");
+    expect(outcome.outsideDiffCount).toBe(6);
+    const bodies = summaryStdins(calls);
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      expect(body.length).toBeLessThanOrEqual(GITHUB_LIMIT);
+    }
+  });
 });

@@ -331,8 +331,8 @@ export async function runPostCommand(input: {
     );
   } else if (outcome.reviewOutcome === "demoted") {
     log(
-      "warning: the review submission was rejected (422) and recovered " +
-        "into the summary Outside Diff bucket",
+      "warning: GitHub did not take every finding as a review comment, so the " +
+        "summary lists the rest under Comments Outside Diff",
     );
   }
   return postingExitCode(outcome);

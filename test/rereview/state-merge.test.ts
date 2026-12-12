@@ -618,3 +618,44 @@ describe("mergeStateFindings freshIds", () => {
     expect(merge({}).freshIds).toEqual([]);
   });
 });
+
+// Rows were dropped by their full size and shortened afterwards, so a finding could be lost although
+// the shorter rows had room for it.
+describe("over the budget, claims shorten before any row is dropped", () => {
+  const long = (name: string) => `${name} ${"x".repeat(900)}`;
+  const prior = (id: string, channel: "inline" | "outside") =>
+    live(id, "carried", {
+      tier: "advisory",
+      sev: "WARNING",
+      channel,
+      claim: long(id),
+    });
+
+  test.each([
+    { budget: 4000, inline: true, outside: false, dropped: 0 },
+    { budget: 2400, inline: true, outside: true, dropped: 0 },
+    { budget: 1600, inline: true, outside: true, dropped: 1 },
+  ])(
+    "budget $budget: inline shortened $inline, outside shortened $outside, dropped $dropped",
+    ({ budget, inline, outside, dropped }) => {
+      const merged = merge({
+        live: [
+          prior("R001", "outside"),
+          prior("R002", "outside"),
+          prior("R003", "inline"),
+          prior("R004", "inline"),
+          prior("R005", "inline"),
+          prior("R006", "inline"),
+        ],
+        fresh: [],
+        stateBudget: budget,
+      });
+      expect(merged.dropped).toBe(dropped);
+      expect(merged.rows).toHaveLength(6 - dropped);
+      for (const row of merged.rows) {
+        const shortened = row.claim.length === 160;
+        expect(shortened).toBe(row.channel === "inline" ? inline : outside);
+      }
+    },
+  );
+});

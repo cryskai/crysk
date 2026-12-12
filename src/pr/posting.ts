@@ -8,7 +8,7 @@
 // never cost the comparison artifact. And unlike the comparison, posting
 // does NOT degrade to a warning — it was explicitly requested. Goes through
 // the inline surface — anchorability, cross-run matching, the one review
-// submission (with its 422 recovery into the summary Outside Diff bucket).
+// submission (in batches, with its recovery into the summary Outside Diff bucket).
 // `postInlineIfEligible` carries the `sessionFailed` guard (design D6,
 // spec "sessionFailed suppresses all posting"): a clean-bill comment set
 // from a review that never ran would be a public lie, same reasoning as the
@@ -64,6 +64,8 @@ export async function postFindingsIfEnabled(input: {
   force?: boolean;
   // The `post_min_severity` config key (pr/post-floor.ts). Absent posts all.
   postMinSeverity?: PostMinSeverity;
+  // Test-only seam, like spawnFn: the waits between retries and between review batches.
+  sleepFn?: (ms: number) => Promise<void>;
 }): Promise<PostingStageResult> {
   if (!input.postEnabled) {
     return { posted: null, postedWebUrl: undefined };
@@ -92,6 +94,7 @@ export async function postFindingsIfEnabled(input: {
     ciMode: input.ciMode,
     force: input.force,
     postMinSeverity: input.postMinSeverity,
+    sleepFn: input.sleepFn,
   });
   if (posted) {
     input.onDelivered?.();
@@ -117,9 +120,9 @@ export async function postFindingsIfEnabled(input: {
     }
     if (posted.reviewOutcome === "demoted") {
       log(
-        "warning: the review submission was rejected (422) and recovered " +
-          "into the summary Outside Diff bucket — see the run's post.json " +
-          "for detail",
+        "warning: GitHub did not take every finding as a review comment, so the " +
+          "summary lists the rest under Comments Outside Diff — see the run's " +
+          "post.json for detail",
       );
     }
   }
