@@ -53,7 +53,6 @@ import {
   mergeStateFindings,
   parseStateBlock,
   renderStateBlock,
-  shortenAdvisoryClaims,
   stateBlockBudget,
 } from "#rereview/state";
 import type { Finding, FindingsDocument } from "#review/findings";
@@ -3608,9 +3607,9 @@ export async function postInlineFindings(input: {
     plan.issueComments.filter((f) => !fileLevelIds.has(f.id)),
   );
 
-  // The state block is merged ONCE, here, and both writes append the same
-  // string, so the create-first POST and the closing PATCH cannot disagree
-  // about which rows exist or what their ids are. Its budget is derived from
+  // Both writes merge the state block from the same inputs, so the create-first
+  // POST and the closing PATCH cannot disagree about what the ids are. Only the
+  // channel of a finding GitHub did not take differs. The budget is derived from
   // the POST-shaped body, the one body known before any write (see
   // stateBlockBudget). The findings are read off the same resolved refs the
   // plan posted from, so a fresh row's locs name the line the comment sits on.
@@ -3671,10 +3670,14 @@ export async function postInlineFindings(input: {
     framing !== undefined ||
     (input.rereview === undefined &&
       (existingSummaryId === null || previousState?.headSha === doc.head_sha));
+  // `outside` is what the summary lists under Outside Diff. WHY a parameter: a finding GitHub does not
+  // take joins that list after the review is sent, and its row must not say that a comment carries it.
   const mergeStateWithBudget = (
     stateBudget: number,
-  ): MergedState | undefined =>
-    !stateFramed
+    outside: readonly Finding[],
+  ): MergedState | undefined => {
+    const outsideIds = new Set(outside.map((finding) => finding.id));
+    return !stateFramed
       ? undefined
       : mergeStateFindings({
           headSha: doc.head_sha,
@@ -3692,12 +3695,16 @@ export async function postInlineFindings(input: {
           ...(framing?.materiality_released_ids === undefined
             ? {}
             : { releasedIds: framing.materiality_released_ids }),
-          fresh: freshFindings,
+          // Index-aligned: freshFindings is built from postedDoc.findings one-to-one.
+          fresh: freshFindings.map((fresh, index) =>
+            outsideIds.has(postedDoc.findings[index]?.id ?? "")
+              ? { ...fresh, channel: "outside" }
+              : fresh,
+          ),
           stateBudget,
         });
-  const merged = mergeStateWithBudget(stateBlockBudget(referenceBody.length));
-  // What was finally written, for the record the platform reads: a re-merge below may drop rows.
-  let writtenState = merged;
+  };
+  const plannedStateBudget = stateBlockBudget(referenceBody.length);
 
   const renderWithState = (
     delta: PrCommentDelta,
@@ -3767,57 +3774,22 @@ export async function postInlineFindings(input: {
     render: (state: MergedState | undefined, compactFrom?: number) => string,
     outside: readonly Finding[],
   ): { body: string; state: MergedState | undefined } => {
-    // WHY here: the merge ran before the review was sent, so a finding GitHub did not take is still
-    // "inline" in its row, as if a comment carried it.
-    const placed = (from: MergedState | undefined): MergedState | undefined => {
-      if (from === undefined || outside.length === 0) return from;
-      const outsideIds = new Set(outside.map((finding) => finding.id));
-      const rowIds = new Set(
-        postedDoc.findings.flatMap((finding, index) =>
-          outsideIds.has(finding.id) ? [from.freshIds[index]] : [],
-        ),
-      );
-      return {
-        ...from,
-        rows: from.rows.map((row) =>
-          rowIds.has(row.id) ? { ...row, channel: "outside" } : row,
-        ),
-      };
-    };
-    const full = placed(merged);
-    let state = full;
+    const merge = (budget: number) => mergeStateWithBudget(budget, outside);
+    let state = merge(plannedStateBudget);
     let body = render(state);
     if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
       for (let from = outside.length - 1; from >= 0; from--) {
-        body = render(full, from);
+        body = render(state, from);
         if (body.length <= GITHUB_ISSUE_COMMENT_MAX) break;
       }
-      // WHY shorter claims before dropping rows: a shortened row is still a finding the next review
-      // knows, and a dropped one is not. Only rows with a comment here: the comment keeps the full text.
-      const shortClaims = (
-        from: MergedState | undefined,
-        which: "inline" | "all",
-      ): MergedState | undefined =>
-        from === undefined
-          ? undefined
-          : { ...from, rows: shortenAdvisoryClaims(from.rows, which) };
-      if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
-        state = shortClaims(full, "inline");
-        body = render(state, 0);
-      }
-      // S1b — only when that is not enough does the state lose rows: re-merge
-      // with the same inputs and a budget sized from the fully compacted body
-      // without its state block. The ids and hw are budget-independent, and
-      // only advisory prior rows can be dropped. This run's rows stay, so here
-      // the ones with no comment shorten too: GitHub refuses a summary over the limit.
+      // S1b — only when every entry is compacted and the body still does not
+      // fit does the state shrink (mergeStateFindings shortens claims, then
+      // drops advisory priors): re-merge with the same inputs and a budget
+      // sized from the fully compacted body without its state block. The ids
+      // and hw are budget-independent.
       if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
         const bodyWithoutState = render(undefined, 0);
-        state = shortClaims(
-          placed(
-            mergeStateWithBudget(stateBlockBudget(bodyWithoutState.length)),
-          ),
-          "all",
-        );
+        state = merge(stateBlockBudget(bodyWithoutState.length));
         body = render(state, 0);
       }
       if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
@@ -4045,7 +4017,8 @@ export async function postInlineFindings(input: {
       ),
     outsideDiff,
   );
-  writtenState = fitted.state;
+  // What was finally written, for the record the platform reads.
+  const writtenState = fitted.state;
   const patched = await retryGh(
     "posting the summary",
     () =>
