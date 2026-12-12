@@ -3323,6 +3323,81 @@ describe("postInlineFindings — the state block carries a re-review's fresh fin
       8,
     );
   });
+
+  // Every finding is inline, so there is nothing to compact: the links of the PATCH take the body over
+  // the limit, and the state block has to drop advisory priors. The finding state handed to the
+  // caller must be the one that was written.
+  test("links that take the PATCH over the limit drop advisory priors, with no finding outside the diff", async () => {
+    const findings = Array.from({ length: 70 }, (_, i) =>
+      finding({
+        id: `F${String(i + 1).padStart(3, "0")}`,
+        path: "src/a.ts",
+        line: i + 1,
+        tier: "advisory",
+        severity: "WARNING",
+        claim: `claim ${i} ${"z".repeat(100)}`,
+      }),
+    );
+    const live = Array.from({ length: 80 }, (_, i) => ({
+      ...stateFinding({
+        id: `R${String(i + 1).padStart(3, "0")}`,
+        sev: "WARNING",
+        tier: "advisory",
+        channel: "inline",
+        locs: [`src/b.ts:${(i + 1) * 20}`],
+        claim: `prior ${i} ${"y".repeat(400)}`,
+      }),
+      status: "carried" as const,
+    }));
+    const rows = findings.map((f, i) => ({
+      id: 700 + i,
+      user: "pr-hero",
+      body: `${findingMarker({ path: f.path, line: f.line, headSha: HEAD, claim: f.claim })}\n${f.claim}`,
+      path: f.path,
+      line: f.line,
+      original_line: f.line,
+      in_reply_to_id: null,
+    }));
+    const { spawnFn, calls } = makeFakeGh([
+      headRefOidScript(HEAD),
+      {
+        match: ["issues/42/comments", "--paginate"],
+        response: {
+          stdout: ndjson([
+            {
+              id: 1,
+              user: "pr-hero",
+              body: `<!-- pr-hero-report head=${OLD_HEAD} -->\n## pr-hero review`,
+            },
+          ]),
+        },
+      },
+      {
+        match: ["pulls/42/comments", "--paginate"],
+        responses: [{ stdout: "" }, { stdout: ndjson(rows) }],
+      },
+    ]);
+    const outcome = await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({ findings }),
+      diffPatch: diffAddingLines("src/a.ts", 100),
+      webUrl: "https://github.com/an-organization/a-repository",
+      spawnFn,
+      sleepFn: async () => {},
+      rereview: reviewProvenance(live),
+      rereviewPriors: [],
+    });
+    expect(outcome.outsideDiffCount).toBe(0);
+    const patch = summaryStdins(calls).at(-1) ?? "";
+    expect(patch).toContain("#discussion_r769");
+    expect(patch.length).toBeLessThanOrEqual(65536);
+    const written = parseStateBlock(patch)?.findings.map((f) => f.id) ?? [];
+    expect(written.length).toBeLessThan(findings.length + live.length);
+    expect(outcome.findingState?.open.map((row) => row.id)).toEqual(written);
+  });
 });
 
 // The summary's own counter, end to end: postInlineFindings writes it into the
