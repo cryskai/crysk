@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The `openai` profile's general hunter runs on `gpt-6.3-astra` at `medium`.** It ran on `gpt-6.2-sol` at `high`. Astra's list price is four times Sol's per token. The other roles stay as they are. To keep the previous model, set `models` in your person config to `{"hunter.general": [{"model": "opencode:openai/gpt-6.2-sol", "effort": "high"}]}`.
+
 ## [0.13.4] - 2026-12-10
 
 ### Added
