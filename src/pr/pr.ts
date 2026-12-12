@@ -3765,33 +3765,58 @@ export async function postInlineFindings(input: {
   // even though compaction would have made room. The body is never knowingly sent above the limit.
   const fitToComment = (
     render: (state: MergedState | undefined, compactFrom?: number) => string,
-    outsideCount: number,
+    outside: readonly Finding[],
   ): { body: string; state: MergedState | undefined } => {
-    let body = render(merged);
-    let state: MergedState | undefined = merged;
+    // WHY here: the merge ran before the review was sent, so a finding GitHub did not take is still
+    // "inline" in its row, as if a comment carried it.
+    const placed = (from: MergedState | undefined): MergedState | undefined => {
+      if (from === undefined || outside.length === 0) return from;
+      const outsideIds = new Set(outside.map((finding) => finding.id));
+      const rowIds = new Set(
+        postedDoc.findings.flatMap((finding, index) =>
+          outsideIds.has(finding.id) ? [from.freshIds[index]] : [],
+        ),
+      );
+      return {
+        ...from,
+        rows: from.rows.map((row) =>
+          rowIds.has(row.id) ? { ...row, channel: "outside" } : row,
+        ),
+      };
+    };
+    const full = placed(merged);
+    let state = full;
+    let body = render(state);
     if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
-      for (let from = outsideCount - 1; from >= 0; from--) {
-        body = render(merged, from);
+      for (let from = outside.length - 1; from >= 0; from--) {
+        body = render(full, from);
         if (body.length <= GITHUB_ISSUE_COMMENT_MAX) break;
       }
       // WHY shorter claims before dropping rows: a shortened row is still a finding the next review
-      // knows, and a dropped one is not.
-      const shortClaims = (from: MergedState | undefined) =>
+      // knows, and a dropped one is not. Only rows with a comment here: the comment keeps the full text.
+      const shortClaims = (
+        from: MergedState | undefined,
+        which: "inline" | "all",
+      ): MergedState | undefined =>
         from === undefined
           ? undefined
-          : { ...from, rows: shortenAdvisoryClaims(from.rows) };
+          : { ...from, rows: shortenAdvisoryClaims(from.rows, which) };
       if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
-        state = shortClaims(merged);
+        state = shortClaims(full, "inline");
         body = render(state, 0);
       }
       // S1b — only when that is not enough does the state lose rows: re-merge
       // with the same inputs and a budget sized from the fully compacted body
       // without its state block. The ids and hw are budget-independent, and
-      // only advisory prior rows can be dropped.
+      // only advisory prior rows can be dropped. This run's rows stay, so here
+      // the ones with no comment shorten too: GitHub refuses a summary over the limit.
       if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
         const bodyWithoutState = render(undefined, 0);
         state = shortClaims(
-          mergeStateWithBudget(stateBlockBudget(bodyWithoutState.length)),
+          placed(
+            mergeStateWithBudget(stateBlockBudget(bodyWithoutState.length)),
+          ),
+          "all",
         );
         body = render(state, 0);
       }
@@ -3821,7 +3846,7 @@ export async function postInlineFindings(input: {
           state,
           compactFrom,
         ),
-      plannedOutsideDiff.length,
+      plannedOutsideDiff,
     );
     // WHY safe to repeat: without a known id postPrComment looks for the marked comment first, so a
     // create that landed unanswered is updated, not posted twice.
@@ -4018,7 +4043,7 @@ export async function postInlineFindings(input: {
         state,
         compactFrom,
       ),
-    outsideDiff.length,
+    outsideDiff,
   );
   writtenState = fitted.state;
   const patched = await retryGh(

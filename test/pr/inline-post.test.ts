@@ -3360,6 +3360,64 @@ describe("postInlineFindings — the state block carries a re-review's fresh fin
     }
   });
 
+  // GitHub takes the first batch and rejects the rest, so most findings have no comment. Their rows
+  // must say so, and keep their text while shortening the others makes the summary fit.
+  test.each([
+    { total: 70, taken: 60, keptFull: true },
+    { total: 90, taken: 0, keptFull: false },
+  ])(
+    "of $total findings GitHub takes $taken: the rest are outside rows, full text kept: $keptFull",
+    async ({ total, taken, keptFull }) => {
+      const findings = Array.from({ length: total }, (_, i) =>
+        finding({
+          id: `F${String(i + 1).padStart(3, "0")}`,
+          path: "src/a.ts",
+          line: i + 1,
+          tier: "advisory",
+          severity: "WARNING",
+          claim: `claim ${i} ${"z".repeat(670)}`,
+        }),
+      );
+      const rejected = {
+        stderr: "gh: Unprocessable Entity (HTTP 422)",
+        exitCode: 1,
+      };
+      const { spawnFn, calls } = makeFakeGh([
+        {
+          match: ["pulls/42/reviews"],
+          responses: [
+            ...Array.from({ length: taken / 20 }, () => ({ stdout: "{}" })),
+            rejected,
+          ],
+        },
+        ...emptyCommentScript(),
+      ]);
+      await postInlineFindings({
+        trust: FIXTURE_MARKER_TRUST,
+        operatorRoot: OPERATOR_ROOT,
+        pr: 42,
+        headSha: HEAD,
+        doc: doc({ findings }),
+        diffPatch: diffAddingLines("src/a.ts", 100),
+        webUrl: undefined,
+        spawnFn,
+        sleepFn: async () => {},
+      });
+      const patch = summaryStdins(calls).at(-1) ?? "";
+      expect(patch.length).toBeLessThanOrEqual(65536);
+      const rows = parseStateBlock(patch)?.findings ?? [];
+      expect(rows.map((r) => r.channel)).toEqual(
+        findings.map((_, i) => (i < taken ? "inline" : "outside")),
+      );
+      expect(
+        rows.slice(taken).every((r, i) => {
+          const full = findings[taken + i]?.claim;
+          return (r.claim === full) === keptFull;
+        }),
+      ).toBe(true);
+    },
+  );
+
   // Every finding is inline, so there is nothing to compact: the links of the PATCH take the body over
   // the limit. Advisory claims shorten first, and only when that is not enough are advisory priors
   // dropped. The finding state handed to the caller must be the one that was written.

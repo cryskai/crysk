@@ -1036,18 +1036,20 @@ export function mergeStateFindings(input: MergeStateInput): MergedState {
 
 const SHORT_CLAIM_MAX = 160;
 
-// The same rows with a shorter claim on the inline advisory ones, for a summary that is over GitHub's
-// limit. The row keeps its id, its locations and `c`, the fingerprint of the full claim, so it still
-// binds to its comment, and that comment carries the full text.
+// The same rows with a shorter claim on the advisory ones, for a summary that is over GitHub's limit.
+// The row keeps its id, its locations and `c`, the fingerprint of the full claim, so it still binds
+// to its finding. "inline" shortens only the rows whose comment carries the full text; "all" also
+// shortens the ones that have no comment, so it is the caller's last step.
 // WHY never a blocking row: isReleasable reads its claim to keep a safety finding blocking, and the
-// word that makes it one may sit in the part that is cut. WHY never an outside row: no comment
-// carries its text.
+// word that makes it one may sit in the part that is cut.
 // WHY redaction comes first: half a secret no longer looks like one, so the block would show it.
 export function shortenAdvisoryClaims(
   rows: readonly LiveFinding[],
+  which: "inline" | "all",
 ): LiveFinding[] {
   return rows.map((row) => {
-    if (row.tier !== "advisory" || row.channel !== "inline") return row;
+    if (row.tier !== "advisory") return row;
+    if (which === "inline" && row.channel !== "inline") return row;
     const claim = redactSecrets(row.claim);
     return claim.length <= SHORT_CLAIM_MAX
       ? row

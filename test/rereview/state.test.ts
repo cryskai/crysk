@@ -609,7 +609,7 @@ describe("shortenAdvisoryClaims", () => {
 
   test("an inline advisory row keeps everything but the tail of its claim", () => {
     const before = row({});
-    const [after] = shortenAdvisoryClaims([before]);
+    const [after] = shortenAdvisoryClaims([before], "inline");
     expect(after).toEqual({ ...before, claim: `${long.slice(0, 159)}…` });
   });
 
@@ -619,12 +619,22 @@ describe("shortenAdvisoryClaims", () => {
       row({ channel: "outside" }),
       row({ claim: "short" }),
     ];
-    expect(shortenAdvisoryClaims(rows)).toEqual(rows);
+    expect(shortenAdvisoryClaims(rows, "inline")).toEqual(rows);
+  });
+
+  test("all shortens an outside advisory row too, and still no blocking one", () => {
+    const rows = [
+      row({ channel: "outside" }),
+      row({ tier: "blocking", sev: "BLOCKER", channel: "outside" }),
+    ];
+    const [advisory, blocking] = shortenAdvisoryClaims(rows, "all");
+    expect(advisory?.claim).toHaveLength(160);
+    expect(blocking).toEqual(rows[1]);
   });
 
   test("a secret at the cut is redacted whole, never left as half a secret", () => {
     const claim = `${"x".repeat(130)} logs postgres://auth:pw12345secret@db in the response ${"y".repeat(100)}`;
-    const [after] = shortenAdvisoryClaims([row({ claim })]);
+    const [after] = shortenAdvisoryClaims([row({ claim })], "inline");
     expect(after?.claim).not.toContain("pw1");
   });
 });
