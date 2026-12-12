@@ -180,6 +180,7 @@ const MIGRATED_DOMAINS: MigratedDomain[] = [
       "discovery",
       "fallback-permit",
       "finding-state-record",
+      "gh-failure",
       "gate-record",
       "inline",
       "plan",

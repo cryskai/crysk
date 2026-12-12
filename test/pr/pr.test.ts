@@ -27,6 +27,7 @@ import {
 } from "#ci/admission-ledger";
 import { SKIP_SIZE_COMMENT_MARKER } from "#ci/gates";
 import type { PrHeroFindingRef } from "#compare/compare";
+import { GhCallError } from "#pr/gh-failure";
 import {
   CommentsTruncatedError,
   fetchCommitStatuses,
@@ -1287,6 +1288,146 @@ describe("ghCollaboratorPermissionRetried", () => {
   });
 });
 
+// A PR that keeps the comments a review POST landed. A review POST takes the next answer (the last one
+// repeats). When an answer says `landed`, GitHub stored the comments before it failed, and the comments
+// read (pulls/<n>/comments) returns what is stored. `readFails` makes that read answer HTTP 500.
+interface ReviewAnswer {
+  landed: boolean;
+  response: ScriptedResponse;
+}
+
+interface StoredReviewComment {
+  id: number;
+  user: string;
+  body: string;
+  path: string;
+  line: number;
+  original_line: number;
+  in_reply_to_id: null;
+}
+
+function makeStatefulPr(
+  answers: ReviewAnswer[],
+  options: { readFails?: boolean } = {},
+): {
+  spawnFn: typeof Bun.spawn;
+  // The comments of each review POST, in the order they were sent.
+  reviewPosts: { path: string; line: number; body: string }[][];
+  stored: StoredReviewComment[];
+} {
+  const reviewPosts: { path: string; line: number; body: string }[][] = [];
+  const stored: StoredReviewComment[] = [];
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const spawnFn = ((argv: string[], opts?: { stdin?: Uint8Array }) => {
+    const joined = argv.join(" ");
+    let scripted: ScriptedResponse = { stdout: "", exitCode: 0 };
+    if (joined.includes("pulls/42/reviews")) {
+      const sent = JSON.parse(
+        decoder.decode(opts?.stdin ?? new Uint8Array()),
+      ) as { comments: { path: string; line: number; body: string }[] };
+      reviewPosts.push(sent.comments);
+      const answer =
+        answers[Math.min(reviewPosts.length - 1, answers.length - 1)];
+      if (answer === undefined) throw new Error("no review answer scripted");
+      scripted = answer.response;
+      if (answer.landed) {
+        for (const comment of sent.comments) {
+          stored.push({
+            id: 1000 + stored.length,
+            user: "pr-hero",
+            body: comment.body,
+            path: comment.path,
+            line: comment.line,
+            original_line: comment.line,
+            in_reply_to_id: null,
+          });
+        }
+      }
+    } else if (joined.includes("pulls/42/comments")) {
+      scripted = options.readFails
+        ? { stderr: "gh: Server Error (HTTP 500)", exitCode: 1 }
+        : { stdout: ndjson(stored) };
+    }
+    const stream = (text: string) =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (text) controller.enqueue(encoder.encode(text));
+          controller.close();
+        },
+      });
+    return {
+      stdout: stream(scripted.stdout ?? ""),
+      stderr: stream(scripted.stderr ?? ""),
+      exited: Promise.resolve(scripted.exitCode ?? 0),
+      kill() {},
+    };
+  }) as unknown as typeof Bun.spawn;
+  return { spawnFn, reviewPosts, stored };
+}
+
+const OK_REVIEW: ScriptedResponse = { stdout: "{}", exitCode: 0 };
+const BAD_GATEWAY: ScriptedResponse = {
+  stderr: "gh: Server Error (HTTP 502)",
+  exitCode: 1,
+};
+const RATE_LIMITED: ScriptedResponse = {
+  stderr:
+    "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)",
+  exitCode: 1,
+};
+const UNPROCESSABLE: ScriptedResponse = {
+  stderr: "gh: Unprocessable Entity (HTTP 422)",
+  exitCode: 1,
+};
+
+// Findings the stateful PR can tell apart: each has its own path, so its marker is unique.
+function distinctFindings(count: number): Finding[] {
+  return Array.from({ length: count }, (_, i) =>
+    finding({
+      id: `F${String(i + 1).padStart(3, "0")}`,
+      path: `src/f${i}.ts`,
+      line: 10,
+      claim: `claim ${i}`,
+    }),
+  );
+}
+
+// How many stored comments carry each finding's marker, in the order given.
+function markerCounts(
+  stored: StoredReviewComment[],
+  findings: Finding[],
+): number[] {
+  return findings.map((f) => {
+    const marker = findingMarker({
+      path: f.path,
+      line: f.line,
+      headSha: HEAD,
+      claim: f.claim,
+    });
+    return stored.filter((c) => c.body.includes(marker)).length;
+  });
+}
+
+function submitBatched(
+  spawnFn: typeof Bun.spawn,
+  findings: Finding[],
+  sleeps: number[],
+): ReturnType<typeof postPrReview> {
+  return postPrReview({
+    trust: FIXTURE_MARKER_TRUST,
+    operatorRoot: OPERATOR_ROOT,
+    pr: 42,
+    headSha: HEAD,
+    findings,
+    allFindings: findings.map(toRef),
+    spawnFn,
+    sleepFn: async (ms) => {
+      sleeps.push(ms);
+    },
+  });
+}
+
 describe("postPrReview", () => {
   test("zero anchorable findings never reaches gh at all", async () => {
     const { spawnFn, calls } = makeFakeGh([]);
@@ -1614,25 +1755,159 @@ describe("postPrReview", () => {
     expect(outcome.findings.map((f) => f.id)).toEqual(["F001"]);
   });
 
+  // A refused token is not retried: the same request gets the same answer, so the failure is raised
+  // at once, with its status on the record class.
   test("a non-422 failure fails loud rather than silently degrading", async () => {
-    const { spawnFn } = makeFakeGh([
+    const { spawnFn, calls } = makeFakeGh([
       {
         match: ["pulls/42/reviews"],
-        response: { stderr: "gh: server error (HTTP 500)", exitCode: 1 },
+        response: { stderr: "gh: Bad credentials (HTTP 401)", exitCode: 1 },
       },
     ]);
+    const sleeps: number[] = [];
     const f001 = finding({ id: "F001" });
-    await expect(
-      postPrReview({
-        trust: FIXTURE_MARKER_TRUST,
-        operatorRoot: OPERATOR_ROOT,
-        pr: 42,
-        headSha: HEAD,
-        findings: [f001],
-        allFindings: [f001].map(toRef),
-        spawnFn,
-      }),
-    ).rejects.toThrow(/post PR review/);
+    const error: unknown = await postPrReview({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      findings: [f001],
+      allFindings: [f001].map(toRef),
+      spawnFn,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(GhCallError);
+    expect((error as CliError).cls).toEqual({ kind: "github", status: 401 });
+    expect((error as Error).message).toMatch(/post PR review/);
+    expect(
+      calls.filter((c) => c.argv.join(" ").includes("reviews")),
+    ).toHaveLength(1);
+    expect(sleeps).toEqual([]);
+  });
+
+  // The batched submission against a PR that keeps what landed. GitHub's limits set the numbers: a
+  // batch is 20 comments, a pause of 20 s separates batches, and a failed request waits 10 s, 30 s
+  // or 60 s (gh-failure.ts) before the read that decides whether it is sent again.
+  test("45 findings post as three reviews of 20, 20 and 5, 20 s apart", async () => {
+    const findings = distinctFindings(45);
+    const { spawnFn, reviewPosts, stored } = makeStatefulPr([
+      { landed: true, response: OK_REVIEW },
+    ]);
+    const sleeps: number[] = [];
+    const outcome = await submitBatched(spawnFn, findings, sleeps);
+    expect(reviewPosts.map((comments) => comments.length)).toEqual([20, 20, 5]);
+    expect(sleeps).toEqual([20_000, 20_000]);
+    expect(outcome).toEqual({ outcome: "posted", findings });
+    expect(stored).toHaveLength(45);
+    expect(markerCounts(stored, findings)).toEqual(findings.map(() => 1));
+  });
+
+  test("a 502 whose batch landed is not sent again: one POST, posted, each marker once", async () => {
+    const findings = distinctFindings(3);
+    const { spawnFn, reviewPosts, stored } = makeStatefulPr([
+      { landed: true, response: BAD_GATEWAY },
+    ]);
+    const sleeps: number[] = [];
+    const outcome = await submitBatched(spawnFn, findings, sleeps);
+    expect(reviewPosts).toHaveLength(1);
+    expect(sleeps).toEqual([10_000]);
+    expect(outcome).toEqual({ outcome: "posted", findings });
+    expect(markerCounts(stored, findings)).toEqual([1, 1, 1]);
+  });
+
+  test("a 502 that did not land is sent again once, and each marker ends up once", async () => {
+    const findings = distinctFindings(3);
+    const { spawnFn, reviewPosts, stored } = makeStatefulPr([
+      { landed: false, response: BAD_GATEWAY },
+      { landed: true, response: OK_REVIEW },
+    ]);
+    const sleeps: number[] = [];
+    const outcome = await submitBatched(spawnFn, findings, sleeps);
+    expect(reviewPosts.map((c) => c.map((x) => x.path))).toEqual([
+      findings.map((f) => f.path),
+      findings.map((f) => f.path),
+    ]);
+    expect(sleeps).toEqual([10_000]);
+    expect(outcome).toEqual({ outcome: "posted", findings });
+    expect(stored).toHaveLength(3);
+    expect(markerCounts(stored, findings)).toEqual([1, 1, 1]);
+  });
+
+  // Batch 1 lands. Batch 2 keeps failing: its three tries take 10 s, 30 s and 10 s of waiting, and
+  // batch 3 is never sent. Batch 2 and batch 3 go to the summary.
+  test("502 forever on batch 2 of 3: batch 1 stays posted, batches 2 and 3 are demoted, batch 3 is never sent", async () => {
+    const findings = distinctFindings(45);
+    const { spawnFn, reviewPosts, stored } = makeStatefulPr([
+      { landed: true, response: OK_REVIEW },
+      { landed: false, response: BAD_GATEWAY },
+    ]);
+    const sleeps: number[] = [];
+    const outcome = await submitBatched(spawnFn, findings, sleeps);
+    expect(reviewPosts.map((comments) => comments.length)).toEqual([
+      20, 20, 20, 20,
+    ]);
+    expect(sleeps).toEqual([20_000, 10_000, 30_000, 10_000]);
+    expect(outcome).toEqual({
+      outcome: "demoted",
+      findings: findings.slice(20),
+    });
+    expect(markerCounts(stored, findings)).toEqual([
+      ...findings.slice(0, 20).map(() => 1),
+      ...findings.slice(20).map(() => 0),
+    ]);
+  });
+
+  test("403 for a secondary rate limit waits a minute, then the batch is sent and posted", async () => {
+    const findings = distinctFindings(3);
+    const { spawnFn, reviewPosts, stored } = makeStatefulPr([
+      { landed: false, response: RATE_LIMITED },
+      { landed: true, response: OK_REVIEW },
+    ]);
+    const sleeps: number[] = [];
+    const outcome = await submitBatched(spawnFn, findings, sleeps);
+    expect(reviewPosts).toHaveLength(2);
+    expect(sleeps).toEqual([60_000]);
+    expect(outcome).toEqual({ outcome: "posted", findings });
+    expect(markerCounts(stored, findings)).toEqual([1, 1, 1]);
+  });
+
+  // A 422 is an answer, not a failure to wait out: nothing is sent again, and the read shows the
+  // batch is not on the PR. The next batch still goes out after its pause.
+  test("422 on batch 1: batch 1 is demoted, batch 2 is still posted", async () => {
+    const findings = distinctFindings(25);
+    const { spawnFn, reviewPosts, stored } = makeStatefulPr([
+      { landed: false, response: UNPROCESSABLE },
+      { landed: true, response: OK_REVIEW },
+    ]);
+    const sleeps: number[] = [];
+    const outcome = await submitBatched(spawnFn, findings, sleeps);
+    expect(reviewPosts.map((comments) => comments.length)).toEqual([20, 5]);
+    expect(sleeps).toEqual([20_000]);
+    expect(outcome).toEqual({
+      outcome: "demoted",
+      findings: findings.slice(0, 20),
+    });
+    expect(markerCounts(stored, findings)).toEqual([
+      ...findings.slice(0, 20).map(() => 0),
+      ...findings.slice(20).map(() => 1),
+    ]);
+  });
+
+  // The read that decides whether the batch landed fails too. The batch is not sent a second time
+  // (one POST), it is demoted, and the waits are the POST's 10 s and the read's 10 s and 30 s.
+  test("a 502 whose read keeps failing: no second POST, the batch is demoted", async () => {
+    const findings = distinctFindings(3);
+    const { spawnFn, reviewPosts } = makeStatefulPr(
+      [{ landed: false, response: BAD_GATEWAY }],
+      { readFails: true },
+    );
+    const sleeps: number[] = [];
+    const outcome = await submitBatched(spawnFn, findings, sleeps);
+    expect(reviewPosts).toHaveLength(1);
+    expect(sleeps).toEqual([10_000, 10_000, 30_000]);
+    expect(outcome).toEqual({ outcome: "demoted", findings });
   });
 });
 
@@ -3264,20 +3539,32 @@ describe("the findings POST bounds every gh call (F004)", () => {
     ).rejects.toThrow(/timed out after 50 ms/);
   });
 
-  test("a review POST that never answers rejects within its bound, and is not retried", async () => {
+  // A timed-out review POST may have landed, so it is sent again only after a read shows that nothing
+  // did. Nothing here ever lands (the reads answer empty), so the POST is tried three times, each
+  // after its wait, and the batch is demoted. It is never rejected.
+  test("a review POST that never answers is read, sent again while nothing landed, then demoted", async () => {
     const base = makeFakeGh([]);
     // Match on the joined argv: the endpoint is one element of the array.
     const isReview = (argv: string[]) =>
       argv.join(" ").includes("pulls/42/reviews");
     const rec = recordTimeouts(hangOn(base.spawnFn, isReview));
-    await expect(
-      postPrReview({ ...reviewInput(rec.spawnFn), timeoutMs: 50 }),
-    ).rejects.toThrow(/timed out after 50 ms/);
+    const sleeps: number[] = [];
+    const outcome = await postPrReview({
+      ...reviewInput(rec.spawnFn),
+      timeoutMs: 50,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
     const reviewPosts = rec.timeouts.filter((t) => isReview(t.argv));
-    expect(reviewPosts).toHaveLength(1);
-    // No 422 recovery either: a timeout is not a 422, and its re-reads would
-    // be the wrong answer to a submission that may already have landed.
-    expect(rec.timeouts.some((t) => t.argv.includes("--paginate"))).toBe(false);
+    expect(reviewPosts).toHaveLength(3);
+    // The waits: 10 s and 30 s for the two retries, then 10 s before the read that gives up.
+    expect(sleeps).toEqual([10_000, 30_000, 10_000]);
+    expect(outcome).toEqual({ outcome: "demoted", findings: [oneFinding] });
+    // The reads between the tries are the posted-comments read, and they carry the same bound.
+    const reads = rec.timeouts.filter((t) => t.argv.includes("--paginate"));
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((t) => t.timeout === 50)).toBe(true);
   });
 
   test("with no timeout passed, every findings-POST primitive sends the posting bound", async () => {

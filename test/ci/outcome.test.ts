@@ -1813,6 +1813,24 @@ describe("parseCliRecord — the cli.json contract", () => {
       { v: 1, outcome: "skipped", skip: "manual-required" },
     ],
     ["yielded", { v: 1, outcome: "yielded" }],
+    // The GitHub classes the CLI writes when a gh call fails (GhCallError).
+    [
+      "error, a GitHub 502 while posting the review",
+      {
+        v: 1,
+        outcome: "error",
+        cls: { kind: "github", status: 502 },
+        params: { step: "posting the review" },
+      },
+    ],
+    [
+      "error, a rate-limited GitHub 403",
+      {
+        v: 1,
+        outcome: "error",
+        cls: { kind: "github", status: 403, rateLimited: true },
+      },
+    ],
     // The progress record: the CLI took the pending lock and has no outcome yet.
     [
       "reviewing, with the head its pending status was posted on",
@@ -1906,7 +1924,23 @@ describe("parseCliRecord — the cli.json contract", () => {
     ["error without a cls", text({ v: 1, outcome: "error" })],
     [
       "error with a class the CLI never writes",
-      text({ v: 1, outcome: "error", cls: { kind: "github", status: 403 } }),
+      text({
+        v: 1,
+        outcome: "error",
+        cls: { kind: "trigger", check: "pr-unresolved" },
+      }),
+    ],
+    [
+      "error with a GitHub class that has no status",
+      text({ v: 1, outcome: "error", cls: { kind: "github" } }),
+    ],
+    [
+      "error with a GitHub class whose rateLimited is false",
+      text({
+        v: 1,
+        outcome: "error",
+        cls: { kind: "github", status: 403, rateLimited: false },
+      }),
     ],
     [
       "error with a capability issue outside the CLI's set",

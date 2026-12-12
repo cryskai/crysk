@@ -2385,7 +2385,7 @@ describe("runPublish — the shell", () => {
       JSON.stringify({
         v: 1,
         outcome: "error",
-        cls: { kind: "github", status: 500 },
+        cls: { kind: "trigger", check: "pr-unresolved" },
       }),
     ],
   ])(

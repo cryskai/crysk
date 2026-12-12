@@ -18,8 +18,10 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { GhCallError } from "#pr/gh-failure";
 import { postFindingsIfEnabled } from "#pr/posting";
 import type { Finding, FindingsDocument, Telemetry } from "#review/findings";
+import type { CliError } from "../../src/errors";
 import { FIXTURE_MARKER_TRUST } from "../trust/fixtures";
 
 const OPERATOR_ROOT = "/repo";
@@ -363,12 +365,53 @@ describe("postFindingsIfEnabled — onDelivered at the delivery point", () => {
         diffPatch: diffAddingLines("src/app.ts", 5),
         runDir,
         spawnFn,
+        // A 502 is retried: the waits are recorded, not slept.
+        sleepFn: async () => {},
         onDelivered: () => {
           calls += 1;
         },
       }),
     ).rejects.toThrow();
     expect(calls).toBe(0);
+  });
+
+  // The summary create is retried on a 503 and, when every try fails, the failure keeps its status on the
+  // record class: the CI notice names GitHub and the code, not "unclassified".
+  test("a summary create that keeps answering 503 rejects with cls github/503, after three tries", async () => {
+    const runDir = await tmpRunDir();
+    const { spawnFn, calls } = makeFakeGh([
+      ...cleanRunScripts(),
+      {
+        match: [`issues/${PR}/comments`, "--method"],
+        response: { stderr: "gh: Service Unavailable (HTTP 503)", exitCode: 1 },
+      },
+    ]);
+    const sleeps: number[] = [];
+    const error: unknown = await postFindingsIfEnabled({
+      markerTrust: FIXTURE_MARKER_TRUST,
+      ciMode: "advisory",
+      postEnabled: true,
+      sessionFailed: false,
+      operatorRoot: OPERATOR_ROOT,
+      pr: PR,
+      headSha: HEAD,
+      doc: doc({ findings: [] }),
+      diffPatch: diffAddingLines("src/app.ts", 5),
+      runDir,
+      spawnFn,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(GhCallError);
+    expect((error as CliError).cls).toEqual({ kind: "github", status: 503 });
+    const summaryPosts = calls.filter(
+      (argv) =>
+        argv.includes("--method") &&
+        argv.join(" ").includes(`issues/${PR}/comments`),
+    );
+    expect(summaryPosts).toHaveLength(3);
+    expect(sleeps).toEqual([10_000, 30_000]);
   });
 
   test("a failed session never calls onDelivered, and posts nothing", async () => {
