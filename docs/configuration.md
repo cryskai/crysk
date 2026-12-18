@@ -111,10 +111,10 @@ A **profile** is a ready-made set of models for every role. Pick one in your per
 | Profile | General hunter | Other hunters | Refuter | Consolidate | Summary | Judge |
 | --- | --- | --- | --- | --- | --- | --- |
 | `claude` (the default) | `claude:opus-latest`, `high` | `claude:sonnet-latest`, `xhigh` | `claude:opus-latest`, `high` | `claude:sonnet-latest`, `high` | `claude:haiku-latest` | `claude:sonnet-latest` |
-| `openai` | `opencode:openai/gpt-6.2-sol`, `high` | `opencode:openai/gpt-6.1-terra`, `xhigh` | `opencode:openai/gpt-6.2-sol`, `high` | `opencode:openai/gpt-6.1-terra`, `high` | `opencode:openai/gpt-6-luna` | `opencode:openai/gpt-6.1-terra` |
+| `openai` | `opencode:openai/gpt-6.3-astra`, `medium` | `opencode:openai/gpt-6.1-terra`, `xhigh` | `opencode:openai/gpt-6.2-sol`, `high` | `opencode:openai/gpt-6.1-terra`, `high` | `opencode:openai/gpt-6-luna` | `opencode:openai/gpt-6.1-terra` |
 
 The general hunter is the only hunter a review runs; "other hunters" are the ones you add with
-`CRYSK_EXTRA_HUNTERS`. On `claude` it runs the model it was measured on. On `openai` Sol 6.2 is a choice made
+`CRYSK_EXTRA_HUNTERS`. On `claude` it runs the model it was measured on. On `openai` Astra 6.3 is a choice made
 without a measurement: no OpenAI run of the general hunter has been measured yet.
 
 **Segmenting a large diff.** A diff above 10 changed files or 800 changed lines is split into groups, and the

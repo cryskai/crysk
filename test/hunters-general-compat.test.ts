@@ -404,7 +404,7 @@ describe("stored profiles and custom directories after the swap", () => {
     return { warnings, result, hunters };
   }
 
-  test("openai: a stored profile naming two specialists runs one general hunter on Sol 6.2 at high, with two warnings", async () => {
+  test("openai: a stored profile naming two specialists runs one general hunter on Astra 6.3 at medium, with two warnings", async () => {
     const { warnings, hunters } = await planWith({
       models: {
         "hunter.logic": ["opencode:openai/gpt-6.1-terra"],
@@ -420,8 +420,8 @@ describe("stored profiles and custom directories after the swap", () => {
     expect(hunters[0]?.route).toMatchObject({
       backend: "opencode",
       provider: "openai",
-      modelSnapshot: "gpt-6.2-sol",
-      modelVariant: "high",
+      modelSnapshot: "gpt-6.3-astra",
+      modelVariant: "medium",
     });
   });
 

@@ -85,16 +85,20 @@ import {
 } from "../trust/marker-trust";
 import { buildFindingStateRecord } from "./finding-state-record";
 import {
+  GhCallError,
+  ghFailureKind,
+  ghRetryDelayMs,
+  retryGh,
+} from "./gh-failure";
+import {
   buildPostPlan,
   computeDroppedFindingIds,
   type FindingMatch,
   type InlinePostOutcome,
-  matchPostedFindings,
   type PostedFindingComment,
   type PostPlan,
   parseHunkAnchors,
   resolvePostLine,
-  type ThreadOwners,
 } from "./inline";
 import { isBelowPostFloor, type PostMinSeverity } from "./post-floor";
 import {
@@ -980,8 +984,9 @@ export async function postPrComment(
           timeoutMs,
         );
   if (!result.ok) {
-    throw new CliError(
+    throw new GhCallError(
       `gh api (${action} PR comment) failed: ${result.stderr.trim()}`,
+      result.stderr,
     );
   }
   // gh api prints the API's response object; its .id names the comment this
@@ -1174,8 +1179,9 @@ export async function fetchPrComments(
         options?.timeoutMs,
       );
     }
-    throw new CliError(
+    throw new GhCallError(
       `gh api issues/${pr}/comments failed: ${result.stderr.trim()}`,
+      result.stderr,
     );
   }
   // `--jq` streams one JSON object per line.
@@ -1271,8 +1277,9 @@ export async function fetchPrReviewComments(
         options?.timeoutMs,
       );
     }
-    throw new CliError(
+    throw new GhCallError(
       `gh api pulls/${pr}/comments failed: ${result.stderr.trim()}`,
+      result.stderr,
     );
   }
   const comments: PrReviewComment[] = [];
@@ -1359,18 +1366,6 @@ export async function fetchPostedFindingComments(
     });
   }
   return out;
-}
-
-// gh api prints "<message> (HTTP <code>)" on stderr for any non-2xx
-// response. Matching only the status code — never the message, which
-// GitHub varies by cause ("Unprocessable Entity", or a specific field
-// error) — is what lets the SAME recovery apply whether the rejection is
-// "this comment could not anchor" or "you already have a pending review"
-// (a leftover from a prior crashed run): the spec explicitly rules out
-// reason-string special-casing (design D1), because GitHub's 422 body does
-// not reliably name which comment failed.
-function is422(stderr: string): boolean {
-  return /\(HTTP 422\)/.test(stderr);
 }
 
 function is404(stderr: string): boolean {
@@ -1987,41 +1982,53 @@ async function fetchPrReviewCommentsGraphql(
 }
 
 export interface ReviewSubmissionOutcome {
-  // "posted": every finding in `findings` is now in the one review.
-  // "demoted": the review was rejected (422); `findings` is the subset of
-  //   the ORIGINAL submission still classified fresh after a FULL re-match —
-  //   the caller puts these in the summary Outside Diff bucket (issues
-  //   #16/#17) instead of posting them as issue comments.
-  //
-  // WHY a full re-match, not a re-match over `findings` alone (CRIT-A,
-  // verify-report-pr3 #3305 — the bug the previous `consumedCommentIds`
-  // design left in place): matchPostedFindings is one-to-one only across the
-  // finding list it is handed. Re-running it over `findings` — a SUBSET of
-  // what buildPostPlan matched in the first place — can DISSOLVE A TIE: a
-  // comment the full plan adjudicated to some OTHER, already-persisting
-  // finding becomes the sole remaining candidate here and silently swallows
-  // a genuinely new finding, even though the plan itself resolved that exact
-  // tie by posting fresh. Re-matching the FULL finding list (`allFindings`,
-  // the exact set the plan matched) against the fresh fetch reproduces the
-  // plan's own adjudication byte-for-byte whenever GitHub created nothing —
-  // the common case, since a 422 means the review was never persisted — and
-  // diverges from it only where GitHub genuinely created something between
-  // the plan and this call, which is the only case the recovery should
-  // differ in at all. Tie- and order-independent by construction: unlike the
-  // old subset-and-exclude approach, nothing here depends on which findings
-  // happened to be excluded first.
+  // "posted": every finding in the submission is now on the PR, in one of its reviews.
+  // "demoted": `findings` is what is NOT on the PR. The caller puts these in the
+  //   summary Outside Diff bucket (issues #16/#17) instead of posting them as issue
+  //   comments. A batch GitHub rejected (422) lands here, and so does a batch it kept
+  //   failing after its retries ran out, together with every batch after that one.
   outcome: "posted" | "demoted";
   findings: Finding[];
 }
 
-// The one atomic review submission (spec "One review submission for
-// anchorable findings"), plus its 422 recovery (spec "GitHub is the anchor
-// authority", design D1). `findings` is the plan's `reviewComments` — the
-// set pr/inline.ts already classified anchorable AND unmatched to a prior
-// comment; an empty set never reaches gh at all (spec "Zero anchorable
-// findings": an empty `comments[]` review is never sent).
+// The inputs of one review submission. postPrReview takes all of the findings; the batch
+// helpers below take the same object with one batch of them.
+export interface ReviewSubmissionInput {
+  operatorRoot: string;
+  pr: number;
+  headSha: string;
+  findings: Finding[];
+  webUrl?: string;
+  // Who may have written the finding comments the recovery re-reads.
+  trust: MarkerTrust;
+  spawnFn?: typeof Bun.spawn;
+  // Bounds each review POST and each read that follows it (F004). Defaults to the
+  // posting bound. A timed-out POST is not sent again until a read shows that
+  // nothing landed.
+  timeoutMs?: number;
+  // Test-only seam, like spawnFn: the waits between batches and between retries.
+  // Production omits it.
+  sleepFn?: (ms: number) => Promise<void>;
+}
+
+// WHY batches, and WHY 20: GitHub stops a request at about 10 seconds, and a review takes longer the
+// more comments it carries. A review of 60 comments answers HTTP 502, and one of 45 takes 9.6 s.
+// Twenty leaves room for a slow moment. Up to 20 findings it is still one review.
+export const REVIEW_BATCH_SIZE = 20;
+// WHY a pause: every comment counts toward GitHub's per-minute limit on created content. Twenty every
+// 20 seconds stays under it with room for another review on the same token.
+export const REVIEW_BATCH_PAUSE_MS = 20_000;
+// The wait before the read that decides a batch, when GitHub has no retry left for it: a request
+// GitHub gave up on can still land.
+const REVIEW_LANDING_WAIT_MS = 10_000;
+
+// The review submission (spec "One review submission for anchorable findings", design D1),
+// sent in batches of REVIEW_BATCH_SIZE, plus the recovery for what GitHub does not take.
+// `findings` is the plan's `reviewComments` — the set pr/inline.ts already classified
+// anchorable AND unmatched to a prior comment; an empty set never reaches gh at all (spec
+// "Zero anchorable findings": an empty `comments[]` review is never sent).
 //
-// WHY re-fetch-and-rematch, not fail-loud, not parse-and-retry-the-offender,
+// WHY read the PR back, not fail-loud, not parse-and-retry-the-offender,
 // not N separate POSTs (design D1, rejected alternatives kept here because
 // they will keep sounding reasonable to the next person who reads this):
 // fail-loud means a review that already cost real hunter/refuter money says
@@ -2033,40 +2040,93 @@ export interface ReviewSubmissionOutcome {
 // `POST pulls/<n>/comments` calls trade the one atomicity problem for a
 // worse one: N GitHub notifications instead of one review, and a partial
 // failure midway leaves some findings posted and others not, with no single
-// state to reconcile against. Re-fetching and re-running matchPostedFindings
-// — the SAME function an ordinary second run already uses for cross-run
-// identity — means the recovery is not a special code path at all: whatever
-// the live PR already carries is `persist`, whatever it does not is
-// `fresh`, and only `fresh` reaches the caller, this time for the summary
-// Outside Diff bucket (issues #16/#17) rather than a second review attempt.
-// The matcher doubles as the recovery mechanism.
-export async function postPrReview(input: {
-  operatorRoot: string;
-  pr: number;
-  headSha: string;
-  findings: Finding[];
-  // The FULL finding list this run is considering — the exact set
-  // buildPostPlan matched against `posted` to produce the plan in the first
-  // place (not just `findings`, the anchorable-fresh subset). REQUIRED, not
-  // optional, so a caller cannot silently narrow it and reintroduce CRIT-A —
-  // see ReviewSubmissionOutcome's WHY above for the failure this closes.
-  allFindings: PrHeroFindingRef[];
-  // The plan's thread owners (pr/thread-owners.ts). The 422 re-match must
-  // decide as the plan did: without them a finding the plan kept off another
-  // finding's thread matches that thread again and is lost, not demoted.
-  owners?: ThreadOwners;
-  webUrl?: string;
-  // Who may have written the finding comments the 422 recovery re-reads.
-  trust: MarkerTrust;
-  spawnFn?: typeof Bun.spawn;
-  // Bounds the submission and its 422 recovery reads (F004). Defaults to the
-  // posting bound; a timeout is NOT retried, because the submission may already
-  // have landed and a second POST would duplicate the review.
-  timeoutMs?: number;
-}): Promise<ReviewSubmissionOutcome> {
+// state to reconcile against. Reading the PR back settles it: what carries its
+// own marker is posted, and what does not goes to the summary Outside Diff
+// bucket (issues #16/#17) rather than to a second review attempt.
+//
+// A batch that GitHub failed or throttled is different from one it rejected: it goes through the
+// same read, and what is not on the PR is sent again (postReviewBatch). Batches keep the argument
+// against N separate POSTs: one review per 20 findings, and the same read settles a partial state.
+export async function postPrReview(
+  input: ReviewSubmissionInput,
+): Promise<ReviewSubmissionOutcome> {
   if (input.findings.length === 0) {
     return { outcome: "posted", findings: [] };
   }
+  const sleep = input.sleepFn ?? Bun.sleep;
+  const missing: Finding[] = [];
+  for (
+    let start = 0;
+    start < input.findings.length;
+    start += REVIEW_BATCH_SIZE
+  ) {
+    if (start > 0) await sleep(REVIEW_BATCH_PAUSE_MS);
+    const next = start + REVIEW_BATCH_SIZE;
+    const batch = await postReviewBatch(
+      input,
+      input.findings.slice(start, next),
+      sleep,
+    );
+    missing.push(...batch.missing);
+    // GitHub is down or still throttling after every retry: the later batches would only wait
+    // through the same retries, so they go to the summary too.
+    if (batch.gaveUp) {
+      missing.push(...input.findings.slice(next));
+      break;
+    }
+  }
+  return missing.length === 0
+    ? { outcome: "posted", findings: input.findings }
+    : { outcome: "demoted", findings: missing };
+}
+
+// One batch, posted until GitHub has it or the retries run out. `missing` is what is not on the PR.
+async function postReviewBatch(
+  input: ReviewSubmissionInput,
+  batch: Finding[],
+  sleep: (ms: number) => Promise<void>,
+): Promise<{ missing: Finding[]; gaveUp: boolean }> {
+  let pending = batch;
+  for (let attempt = 0; ; attempt++) {
+    const result = await submitReview(input, pending);
+    if (result.ok) return { missing: [], gaveUp: false };
+    const failure = ghFailureKind(result.stderr);
+    if (failure === "refused") {
+      throw new GhCallError(
+        `gh api (post PR review) failed: ${result.stderr.trim()}`,
+        result.stderr,
+      );
+    }
+    const delay = ghRetryDelayMs(failure, attempt);
+    const gaveUp = failure !== "rejected" && delay === undefined;
+    const firstLine = result.stderr.trim().split("\n")[0] ?? "";
+    const next =
+      failure === "rejected"
+        ? "reading the pull request to see what it kept"
+        : delay === undefined
+          ? "GitHub has had its retries, so the rest goes to the summary"
+          : `trying again in ${delay / 1000} s`;
+    log(
+      `review batch of ${pending.length} comment(s) not taken: ${firstLine} — ${next}`,
+    );
+    // WHY wait before reading: a request GitHub gave up on can still land.
+    if (failure !== "rejected") await sleep(delay ?? REVIEW_LANDING_WAIT_MS);
+    // WHY read before sending again: GitHub can answer 502 and keep the whole review, so sending
+    // it again unread would post every comment twice.
+    const fresh = await notYetPosted(input, pending, sleep);
+    // Unreadable: nothing says what landed, so nothing is sent twice. The summary lists them all.
+    if (fresh === undefined) return { missing: pending, gaveUp };
+    if (fresh.length === 0) return { missing: [], gaveUp: false };
+    if (delay === undefined) return { missing: fresh, gaveUp };
+    pending = fresh;
+  }
+}
+
+// The one POST of a batch. Its body is built from `findings`, the batch, never from the whole submission.
+async function submitReview(
+  input: ReviewSubmissionInput,
+  findings: Finding[],
+): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   const body = {
     // GitHub #39 (ROADMAP-DOORDASH M1). WITHOUT this, `POST
     // .../pulls/<n>/reviews` resolves every `line` against the PR's LATEST
@@ -2090,7 +2150,7 @@ export async function postPrReview(input: {
     // and never a hard failure.
     commit_id: input.headSha,
     event: "COMMENT",
-    comments: input.findings.map((finding) => ({
+    comments: findings.map((finding) => ({
       path: finding.path,
       line: finding.line,
       body: renderInlineComment(finding, input.headSha, input.webUrl),
@@ -2101,7 +2161,7 @@ export async function postPrReview(input: {
   // request body travels on stdin as one JSON document — same ARG_MAX/no-
   // shell reasoning as postPrComment's `-F body=@-`, just for a body gh
   // cannot compose from flags at all.
-  const result = await gh(
+  return gh(
     input.operatorRoot,
     [
       "api",
@@ -2115,34 +2175,63 @@ export async function postPrReview(input: {
     input.spawnFn,
     input.timeoutMs ?? POSTING_GH_TIMEOUT_MS,
   );
-  if (result.ok) {
-    return { outcome: "posted", findings: input.findings };
-  }
-  if (!is422(result.stderr)) {
-    throw new CliError(
-      `gh api (post PR review) failed: ${result.stderr.trim()}`,
+}
+
+// The comment that carries this exact finding: the marker a post of it writes at this head. One test
+// for every "did it land" question, so they cannot disagree.
+function findOwnComment(
+  comments: readonly PrReviewComment[],
+  finding: Finding,
+  headSha: string,
+): PrReviewComment | undefined {
+  const fingerprint = claimFingerprint(finding.claim);
+  return comments.find((comment) => {
+    const marker = parseFindingMarker(comment.body);
+    return (
+      marker !== null &&
+      marker.path === finding.path &&
+      marker.line === finding.line &&
+      marker.headSha === headSha &&
+      marker.c === fingerprint
     );
-  }
-  const posted = await fetchPostedFindingComments(
-    input.operatorRoot,
-    input.pr,
-    input.trust,
-    {
-      spawnFn: input.spawnFn,
-      timeoutMs: input.timeoutMs ?? POSTING_GH_TIMEOUT_MS,
-    },
-  );
-  const match = matchPostedFindings({
-    findings: input.allFindings,
-    posted,
-    headSha: input.headSha,
-    owners: input.owners,
   });
-  const stillFreshIds = new Set(match.fresh.map((finding) => finding.id));
-  return {
-    outcome: "demoted",
-    findings: input.findings.filter((finding) => stillFreshIds.has(finding.id)),
-  };
+}
+
+// The findings of `pending` that the PR does not carry after a POST. Undefined when the read fails,
+// and then nothing is sent again: nothing says what landed.
+// WHY the exact marker and not matchPostedFindings: the question is whether this POST landed, not
+// which earlier thread a finding belongs to. The matcher pairs by nearness, so a finding with no
+// comment of its own takes the new comment of a neighbour, and the neighbour is posted twice. It can
+// also dissolve a tie the plan resolved and lose a finding (CRIT-A). Every earlier thread was settled
+// by the plan before the first POST.
+async function notYetPosted(
+  input: ReviewSubmissionInput,
+  pending: Finding[],
+  sleep: (ms: number) => Promise<void>,
+): Promise<Finding[] | undefined> {
+  try {
+    const comments = markerAuthoredComments(
+      await retryGh(
+        "reading the posted findings",
+        () =>
+          fetchPrReviewComments(input.operatorRoot, input.pr, {
+            spawnFn: input.spawnFn,
+            timeoutMs: input.timeoutMs ?? POSTING_GH_TIMEOUT_MS,
+          }),
+        sleep,
+      ),
+      input.trust,
+    );
+    return pending.filter(
+      (finding) =>
+        findOwnComment(comments, finding, input.headSha) === undefined,
+    );
+  } catch (error) {
+    log(
+      `could not read the posted findings (${(error as Error).message}) — the batch is not sent again`,
+    );
+    return undefined;
+  }
 }
 
 // One un-anchorable (or 422-demoted) finding, posted as its own top-level
@@ -3075,6 +3164,8 @@ export async function resolveInlinePostPlan(input: {
     claim: string;
     locs: readonly string[];
   }[];
+  // Test-only seam, like spawnFn: the waits between the retries of the reads below.
+  sleepFn?: (ms: number) => Promise<void>;
 }): Promise<{
   plan: PostPlan;
   previousHeadSha: string | undefined;
@@ -3085,24 +3176,23 @@ export async function resolveInlinePostPlan(input: {
   // alone until the closing PATCH.
   existingSummaryId: number | null;
   summaryBody: string | null;
-  // The FULL finding list the plan matched against — threaded through to
-  // postPrReview's 422 recovery so it can re-match with the SAME finding
-  // set the plan used, never a narrower one (CRIT-A, verify-report-pr3
-  // #3305: re-matching a subset can dissolve a tie the plan already
-  // resolved). See ReviewSubmissionOutcome's WHY in pr/pr.ts.
+  // The finding list the plan matched, each at the line its comment is posted on.
   findingRefs: PrHeroFindingRef[];
   posted: PostedFindingComment[];
-  // Who owns each earlier thread, threaded to postPrReview's 422 re-match so
-  // it decides as the plan did. Undefined when the plan matched on position.
-  owners: ThreadOwners | undefined;
   // The newest re-review closing comment already on the PR, hidden once this
   // run closes. Older ones were hidden by the runs that followed them.
   priorClosingCommentId: number | null;
 }> {
-  const issueComments = await fetchPrComments(input.operatorRoot, input.pr, {
-    spawnFn: input.spawnFn,
-    timeoutMs: POSTING_GH_TIMEOUT_MS,
-  });
+  const sleep = input.sleepFn ?? Bun.sleep;
+  const issueComments = await retryGh(
+    "reading the PR comments",
+    () =>
+      fetchPrComments(input.operatorRoot, input.pr, {
+        spawnFn: input.spawnFn,
+        timeoutMs: POSTING_GH_TIMEOUT_MS,
+      }),
+    sleep,
+  );
   const existingSummaryId = findTrustedMarkedCommentId(
     issueComments,
     input.trust,
@@ -3112,11 +3202,14 @@ export async function resolveInlinePostPlan(input: {
     summaryBody === null
       ? undefined
       : (parseMarkerHead(summaryBody) ?? undefined);
-  const posted = await fetchPostedFindingComments(
-    input.operatorRoot,
-    input.pr,
-    input.trust,
-    { spawnFn: input.spawnFn, timeoutMs: POSTING_GH_TIMEOUT_MS },
+  const posted = await retryGh(
+    "reading the posted findings",
+    () =>
+      fetchPostedFindingComments(input.operatorRoot, input.pr, input.trust, {
+        spawnFn: input.spawnFn,
+        timeoutMs: POSTING_GH_TIMEOUT_MS,
+      }),
+    sleep,
   );
   const anchors = parseHunkAnchors(input.diffPatch);
   const findingRefs: PrHeroFindingRef[] = input.doc.findings.map((f) => {
@@ -3128,12 +3221,10 @@ export async function resolveInlinePostPlan(input: {
       tier: f.tier,
       proof_refs: f.proof_refs,
     };
-    // Resolve here, not only inside buildPostPlan: postPrReview's 422
-    // rematch uses this same list as `allFindings`, and CRIT-A requires
-    // that rematch to see the SAME lines the plan matched against. A
-    // re-anchored 544→938 finding compared at 544 against a comment stored
-    // at 938 would miss the persist and duplicate. Original order is
-    // load-bearing (a persist-first reorder dissolves the CRIT-A tie).
+    // Resolve here, not only inside buildPostPlan: the state rows and the thread
+    // owners read the line the comment sits on. A re-anchored 544→938 finding
+    // compared at 544 against a comment stored at 938 would miss the persist and
+    // duplicate. Original order is load-bearing: the matcher is greedy.
     const postLine = resolvePostLine(ref, anchors);
     return postLine === undefined ? ref : { ...ref, line: postLine };
   });
@@ -3180,7 +3271,6 @@ export async function resolveInlinePostPlan(input: {
     summaryBody,
     findingRefs,
     posted,
-    owners,
     priorClosingCommentId,
   };
 }
@@ -3230,8 +3320,9 @@ const COLLAPSE_GH_TIMEOUT_MS = 120_000;
 // well inside it. WHY a bound at all (F004, PR #330): an accepted-but-unanswered
 // call parked publishRunOutcome forever, and the pending commit status with it.
 // A timeout fails exactly like a non-zero gh exit, so the posting catch records
-// the step error and the publisher reports it. WHY no retry: a timed-out POST
-// may already have landed, and a retry would duplicate the review. A local
+// the step error and the publisher reports it. WHY a read before a retry: a
+// timed-out review POST may already have landed, so it is sent again only when
+// a read shows that nothing landed (postReviewBatch). A local
 // `pr-hero review --pr N --post` runs this same code, so it now also fails after
 // 120 s instead of hanging. That is intended.
 export const POSTING_GH_TIMEOUT_MS = 120_000;
@@ -3337,6 +3428,8 @@ export async function postInlineFindings(input: {
   // Watchdog for the collapse loop's gh calls. A seam, like `spawnFn`: no
   // production caller sets it, the tests drive the timeout path with it.
   ghTimeoutMs?: number;
+  // Test-only seam, like spawnFn: the waits between retries and between review batches.
+  sleepFn?: (ms: number) => Promise<void>;
   // S4: the CI mode the summary comment's disclaimer follows. Omitted is
   // advisory: the local `post` command, and every caller that never sets it.
   ciMode?: CiMode;
@@ -3381,6 +3474,7 @@ export async function postInlineFindings(input: {
 }): Promise<InlinePostOutcome> {
   const { operatorRoot, pr, headSha, doc, webUrl, spawnFn, trust } = input;
   const ghTimeoutMs = input.ghTimeoutMs ?? COLLAPSE_GH_TIMEOUT_MS;
+  const sleep = input.sleepFn ?? Bun.sleep;
   const {
     plan,
     previousHeadSha,
@@ -3388,7 +3482,6 @@ export async function postInlineFindings(input: {
     summaryBody,
     findingRefs,
     posted,
-    owners,
     priorClosingCommentId,
   } = await resolveInlinePostPlan(input);
   const previousState =
@@ -3418,7 +3511,7 @@ export async function postInlineFindings(input: {
   // is real — the comments are read in phase B, the pipeline then runs 8-25
   // minutes), or `post --from` run long after `review`, which this seam
   // deliberately allows. Then `existingSummaryId === null` falls into the
-  // create-first branch below and, left alone, `renderBody`/`overlayDelta`
+  // create-first branch below and, left alone, `renderWithState`/`overlayDelta`
   // publish a BRAND NEW comment full of re-review vocabulary sourced from a
   // stale directory: a delta counted in `unconfirmed`/`carried`, a `Still
   // live:` list of `R###` ids, a state block — none of it naming a thread
@@ -3514,9 +3607,9 @@ export async function postInlineFindings(input: {
     plan.issueComments.filter((f) => !fileLevelIds.has(f.id)),
   );
 
-  // The state block is merged ONCE, here, and both writes append the same
-  // string, so the create-first POST and the closing PATCH cannot disagree
-  // about which rows exist or what their ids are. Its budget is derived from
+  // Both writes merge the state block from the same inputs, so the create-first
+  // POST and the closing PATCH cannot disagree about what the ids are. Only the
+  // channel of a finding GitHub did not take differs. The budget is derived from
   // the POST-shaped body, the one body known before any write (see
   // stateBlockBudget). The findings are read off the same resolved refs the
   // plan posted from, so a fresh row's locs name the line the comment sits on.
@@ -3577,10 +3670,14 @@ export async function postInlineFindings(input: {
     framing !== undefined ||
     (input.rereview === undefined &&
       (existingSummaryId === null || previousState?.headSha === doc.head_sha));
+  // `outside` is what the summary lists under Outside Diff. WHY a parameter: a finding GitHub does not
+  // take joins that list after the review is sent, and its row must not say that a comment carries it.
   const mergeStateWithBudget = (
     stateBudget: number,
-  ): MergedState | undefined =>
-    !stateFramed
+    outside: readonly Finding[],
+  ): MergedState | undefined => {
+    const outsideIds = new Set(outside.map((finding) => finding.id));
+    return !stateFramed
       ? undefined
       : mergeStateFindings({
           headSha: doc.head_sha,
@@ -3598,12 +3695,16 @@ export async function postInlineFindings(input: {
           ...(framing?.materiality_released_ids === undefined
             ? {}
             : { releasedIds: framing.materiality_released_ids }),
-          fresh: freshFindings,
+          // Index-aligned: freshFindings is built from postedDoc.findings one-to-one.
+          fresh: freshFindings.map((fresh, index) =>
+            outsideIds.has(postedDoc.findings[index]?.id ?? "")
+              ? { ...fresh, channel: "outside" }
+              : fresh,
+          ),
           stateBudget,
         });
-  const merged = mergeStateWithBudget(stateBlockBudget(referenceBody.length));
-  // What was finally written, for the record the platform reads: a re-merge below may drop rows.
-  let writtenState = merged;
+  };
+  const plannedStateBudget = stateBlockBudget(referenceBody.length);
 
   const renderWithState = (
     delta: PrCommentDelta,
@@ -3663,12 +3764,43 @@ export async function postInlineFindings(input: {
     const noteLine = note === "" ? "" : `${note}\n`;
     return `${body}${admissionBlock}${noteLine}${renderStateBlock(doc.head_sha, state.rows, postedReviewCount, state.hw)}`;
   };
-  const renderBody = (
-    delta: PrCommentDelta,
+  // WHY a fit, not a check: a body can be over GitHub's limit without any demotion, because the
+  // links and a long finding list grow it. A body within the limit comes out byte-identical to the
+  // unfitted one. Otherwise the demoted entries shrink from the last one backwards (location and link
+  // only) and the first fit wins. WHY compaction before re-merging: a re-merge sized from the
+  // uncompacted body can leave no room for the advisory rows, and those rows are then evicted for good
+  // even though compaction would have made room. Blocking claims never shrink, so a body can still be
+  // over the limit at the end; it is sent with a warning.
+  const fitToComment = (
+    render: (state: MergedState | undefined, compactFrom?: number) => string,
     outside: readonly Finding[],
-    moved: string | undefined,
-    urls?: ReadonlyMap<string, string>,
-  ): string => renderWithState(delta, outside, moved, urls, merged);
+  ): { body: string; state: MergedState | undefined } => {
+    const merge = (budget: number) => mergeStateWithBudget(budget, outside);
+    let state = merge(plannedStateBudget);
+    let body = render(state);
+    if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
+      for (let from = outside.length - 1; from >= 0; from--) {
+        body = render(state, from);
+        if (body.length <= GITHUB_ISSUE_COMMENT_MAX) break;
+      }
+      // S1b — only when every entry is compacted and the body still does not
+      // fit does the state shrink (mergeStateFindings shortens claims, then
+      // drops advisory priors): re-merge with the same inputs and a budget
+      // sized from the fully compacted body without its state block. The ids
+      // and hw are budget-independent.
+      if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
+        const bodyWithoutState = render(undefined, 0);
+        state = merge(stateBlockBudget(bodyWithoutState.length));
+        body = render(state, 0);
+      }
+      if (body.length > GITHUB_ISSUE_COMMENT_MAX) {
+        process.stdout.write(
+          `::warning::crysk: the summary is ${body.length} characters, over GitHub's ${GITHUB_ISSUE_COMMENT_MAX}-character comment limit even with every Outside Diff entry compacted; sending it as is\n`,
+        );
+      }
+    }
+    return { body, state };
+  };
 
   // The id this run's own creation just returned, if any — threaded to the
   // closing PATCH below so it updates THIS comment directly rather than
@@ -3677,17 +3809,36 @@ export async function postInlineFindings(input: {
   let summaryCommentId = existingSummaryId;
   if (existingSummaryId === null) {
     const plannedDelta: PrCommentDelta = { ...plan.delta, previousHeadSha };
-    const created = await postPrComment(
-      operatorRoot,
-      pr,
-      // `movedHeadSha: undefined` — the re-read has not happened yet, and it
-      // deliberately does not happen before this write. Same shape as the
-      // absent link map above: the placeholder is provisional, the closing
-      // PATCH is authoritative, and the re-read belongs as close to the
-      // ANCHOR-BEARING call as it can get, not one write earlier.
-      renderBody(plannedDelta, plannedOutsideDiff, undefined),
-      trust,
-      spawnFn,
+    const planned = fitToComment(
+      (state, compactFrom) =>
+        renderWithState(
+          plannedDelta,
+          plannedOutsideDiff,
+          undefined,
+          undefined,
+          state,
+          compactFrom,
+        ),
+      plannedOutsideDiff,
+    );
+    // WHY safe to repeat: without a known id postPrComment looks for the marked comment first, so a
+    // create that landed unanswered is updated, not posted twice.
+    const created = await retryGh(
+      "posting the summary",
+      () =>
+        postPrComment(
+          operatorRoot,
+          pr,
+          // `movedHeadSha: undefined` — the re-read has not happened yet, and it
+          // deliberately does not happen before this write. Same shape as the
+          // absent link map above: the placeholder is provisional, the closing
+          // PATCH is authoritative, and the re-read belongs as close to the
+          // ANCHOR-BEARING call as it can get, not one write earlier.
+          planned.body,
+          trust,
+          spawnFn,
+        ),
+      sleep,
     );
     summaryCommentId = created.commentId;
   }
@@ -3728,18 +3879,12 @@ export async function postInlineFindings(input: {
     pr,
     headSha,
     findings: reviewFindings,
-    // The FULL finding list, not just `reviewFindings` — see
-    // ReviewSubmissionOutcome's WHY in pr/pr.ts (CRIT-A, verify-report-pr3
-    // #3305). This is exactly the line a caller could silently narrow and
-    // reintroduce the tie-dissolution bug; test/cli.test.ts's tie-repro
-    // fails if this is ever swapped back to `reviewFindings`.
-    allFindings: findingRefs,
-    owners,
     webUrl,
     trust,
     spawnFn,
+    sleepFn: sleep,
   });
-  // On 422, reviewResult.findings JOIN the Outside Diff set instead of
+  // When GitHub did not take some findings, reviewResult.findings JOIN the Outside Diff set instead of
   // posting as issue comments (issues #16/#17). Dedupe by id so a finding
   // cannot appear twice if it somehow sat in both buckets.
   let outsideDiff = plannedOutsideDiff;
@@ -3789,7 +3934,7 @@ export async function postInlineFindings(input: {
   }
   // WHY re-read before demoting: a POST that timed out may have landed, and
   // demoting it too would show the finding twice (a thread and a summary entry).
-  // Same check as the batch review's CRIT-A recovery: match by marker. A failed
+  // Same check as the batch review's recovery (findOwnComment). A failed
   // re-read demotes them all, which never drops a finding.
   if (fileLevelFailed.length > 0) {
     let landed: PrReviewComment[] = [];
@@ -3805,17 +3950,7 @@ export async function postInlineFindings(input: {
       landed = [];
     }
     for (const { finding, error } of fileLevelFailed) {
-      const fingerprint = claimFingerprint(finding.claim);
-      const match = landed.find((c) => {
-        const marker = parseFindingMarker(c.body);
-        return (
-          marker !== null &&
-          marker.path === finding.path &&
-          marker.line === finding.line &&
-          marker.headSha === headSha &&
-          marker.c === fingerprint
-        );
-      });
+      const match = findOwnComment(landed, finding, headSha);
       if (match !== undefined) {
         fileLevelPosted(finding, match.id);
         continue;
@@ -3843,6 +3978,13 @@ export async function postInlineFindings(input: {
     reachedIds,
   );
 
+  // WHY a demoted batch must not cost the others their links: the findings GitHub took are on the PR
+  // as review comments, so they still get their links; only the ones it did not take are left out.
+  const notPostedIds = new Set(
+    reviewResult.outcome === "demoted"
+      ? reviewResult.findings.map((finding) => finding.id)
+      : [],
+  );
   const reviewUrlByFindingId = await buildCommentUrlMap({
     operatorRoot,
     pr,
@@ -3850,10 +3992,12 @@ export async function postInlineFindings(input: {
     webUrl,
     trust,
     spawnFn,
+    sleep,
     persisting: plan.persisting,
     issueIdByFindingId: new Map(),
-    freshlyPostedReview:
-      reviewResult.outcome === "posted" ? reviewFindings : [],
+    freshlyPostedReview: reviewFindings.filter(
+      (finding) => !notPostedIds.has(finding.id),
+    ),
   });
   const commentUrlByFindingId =
     fileLevelUrls.size === 0
@@ -3861,59 +4005,33 @@ export async function postInlineFindings(input: {
       : new Map([...(reviewUrlByFindingId ?? []), ...fileLevelUrls]);
 
   const delta: PrCommentDelta = { ...plan.delta, previousHeadSha };
-  // S1 — the 422 demotion grew the Outside Diff after the POST-shaped merge,
-  // so the PATCH body can be longer than the budget was sized for. Compact
-  // first, with the POST merge's state: the demoted entries shrink from the
-  // last one backwards (location and link only) and the first fit wins. WHY
-  // compaction before re-merging: a re-merge sized from the uncompacted body
-  // can leave no room for the advisory rows, and those rows are then evicted
-  // for good even though compaction would have made room. Without a demotion
-  // the body stays byte-identical to today's, whatever its length. The PATCH
-  // is never knowingly sent above the limit.
-  const grew = outsideDiff.length > plannedOutsideDiff.length;
-  const renderPatch = (
-    state: MergedState | undefined,
-    compactFrom?: number,
-  ): string =>
-    renderWithState(
-      delta,
-      outsideDiff,
-      movedHeadSha,
-      commentUrlByFindingId,
-      state,
-      compactFrom,
-    );
-  let patchBody = renderPatch(merged);
-  if (grew && patchBody.length > GITHUB_ISSUE_COMMENT_MAX) {
-    for (let from = outsideDiff.length - 1; from >= 0; from--) {
-      patchBody = renderPatch(merged, from);
-      if (patchBody.length <= GITHUB_ISSUE_COMMENT_MAX) break;
-    }
-    // S1b — only when every entry is compacted and the body still does not
-    // fit does the state shrink: re-merge with the same inputs and a budget
-    // sized from the fully compacted body without its state block. The ids
-    // and hw are budget-independent, and only advisory rows can be dropped.
-    if (patchBody.length > GITHUB_ISSUE_COMMENT_MAX) {
-      const bodyWithoutState = renderPatch(undefined, 0);
-      const reMerged = mergeStateWithBudget(
-        stateBlockBudget(bodyWithoutState.length),
-      );
-      patchBody = renderPatch(reMerged, 0);
-      writtenState = reMerged;
-    }
-    if (patchBody.length > GITHUB_ISSUE_COMMENT_MAX) {
-      process.stdout.write(
-        `::warning::crysk: the summary is ${patchBody.length} characters, over GitHub's ${GITHUB_ISSUE_COMMENT_MAX}-character comment limit even with every Outside Diff entry compacted; sending it as is\n`,
-      );
-    }
-  }
-  const patched = await postPrComment(
-    operatorRoot,
-    pr,
-    patchBody,
-    trust,
-    spawnFn,
-    summaryCommentId ?? undefined,
+  // The closing PATCH is fitted to GitHub's limit the same way as the create-first body (fitToComment).
+  const fitted = fitToComment(
+    (state, compactFrom) =>
+      renderWithState(
+        delta,
+        outsideDiff,
+        movedHeadSha,
+        commentUrlByFindingId,
+        state,
+        compactFrom,
+      ),
+    outsideDiff,
+  );
+  // What was finally written, for the record the platform reads.
+  const writtenState = fitted.state;
+  const patched = await retryGh(
+    "posting the summary",
+    () =>
+      postPrComment(
+        operatorRoot,
+        pr,
+        fitted.body,
+        trust,
+        spawnFn,
+        summaryCommentId ?? undefined,
+      ),
+    sleep,
   );
   // `patched.action` is always "updated" once the create-first branch above
   // ran (this call PATCHes the comment it just created), which would report
@@ -4164,6 +4282,7 @@ async function buildCommentUrlMap(input: {
   webUrl: string | undefined;
   trust: MarkerTrust;
   spawnFn?: typeof Bun.spawn;
+  sleep: (ms: number) => Promise<void>;
   persisting: PostPlan["persisting"];
   issueIdByFindingId: Map<string, number>;
   freshlyPostedReview: Finding[];
@@ -4181,25 +4300,28 @@ async function buildCommentUrlMap(input: {
     urls.set(findingId, findingCommentUrl(webUrl, pr, "issue", id));
   }
   if (input.freshlyPostedReview.length > 0) {
-    const freshReview = markerAuthoredComments(
-      await fetchPrReviewComments(operatorRoot, pr, {
-        spawnFn,
-        timeoutMs: POSTING_GH_TIMEOUT_MS,
-      }),
-      input.trust,
-    );
+    // WHY a failed read costs only the links: the comments are posted already, and a missing link must
+    // not fail a delivered review.
+    let reviewComments: PrReviewComment[];
+    try {
+      reviewComments = await retryGh(
+        "reading the new comments",
+        () =>
+          fetchPrReviewComments(operatorRoot, pr, {
+            spawnFn,
+            timeoutMs: POSTING_GH_TIMEOUT_MS,
+          }),
+        input.sleep,
+      );
+    } catch (error) {
+      log(
+        `could not read the new comments for their links (${(error as Error).message}) — the summary lists them without links`,
+      );
+      return urls;
+    }
+    const freshReview = markerAuthoredComments(reviewComments, input.trust);
     for (const finding of input.freshlyPostedReview) {
-      const fingerprint = claimFingerprint(finding.claim);
-      const match = freshReview.find((c) => {
-        const marker = parseFindingMarker(c.body);
-        return (
-          marker !== null &&
-          marker.path === finding.path &&
-          marker.line === finding.line &&
-          marker.headSha === headSha &&
-          marker.c === fingerprint
-        );
-      });
+      const match = findOwnComment(freshReview, finding, headSha);
       if (match) {
         urls.set(finding.id, findingCommentUrl(webUrl, pr, "review", match.id));
       }
@@ -4241,6 +4363,8 @@ export async function postInlineIfEligible(input: {
   // Forwarded to postInlineFindings: a forced run leaves the summary counter alone.
   force?: boolean;
   postMinSeverity?: PostMinSeverity;
+  // Test-only seam, like spawnFn: forwarded to postInlineFindings.
+  sleepFn?: (ms: number) => Promise<void>;
 }): Promise<InlinePostOutcome | null> {
   if (input.sessionFailed) {
     log(input.skippedReason);

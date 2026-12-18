@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The `openai` profile's general hunter runs on `gpt-6.3-astra` at `medium`.** It ran on `gpt-6.2-sol` at `high`. Astra's list price is four times Sol's per token. The other roles stay as they are. To keep the previous model, set `models` in your person config to `{"hunter.general": [{"model": "opencode:openai/gpt-6.2-sol", "effort": "high"}]}`.
+
+### Fixed
+
+- **A review with many findings no longer fails to post.** All the comments went to GitHub in one request, which GitHub cuts off at about 10 seconds, so a review with around 40 findings or more could end as an error with nothing on the pull request. Crysk now posts them in groups of 20. When GitHub fails or asks to slow down, Crysk waits, reads what is already on the pull request and sends only the rest. What still cannot be posted is listed in the summary.
+- **A summary with many inline findings stays within GitHub's comment limit.** From about 60 findings the summary could pass 65,536 characters, which GitHub refuses. The hidden state block now shortens the text of advisory findings, first the ones whose own comment carries the full text. None of the review's findings is dropped, and blocking findings keep their full text, so a review with that many blocking findings can still be too long.
+- **A finding GitHub did not take as a comment is recorded as having none.** It is listed in the summary, but the state block still said it had a comment.
+- **A GitHub outage or rate limit while posting is now named.** The notice said `CRYSK-UNCLASSIFIED`; it now says `CRYSK-GITHUB-UNAVAILABLE` with the HTTP status, or the code for a refused token or permission.
+
 ## [0.13.4] - 2026-12-10
 
 ### Added
