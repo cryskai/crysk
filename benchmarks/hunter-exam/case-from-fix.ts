@@ -38,6 +38,7 @@ import {
   git,
   materializeCase,
   mirrorOf,
+  prTitle,
   removedCommentLines,
   removeTree,
   sweepWork,
@@ -318,10 +319,12 @@ try {
     }
     await git(tree, ["add", "-A"]);
     await git(tree, ["commit", "-q", "-m", "carrier"]);
-    const subject = (await git(mirror, ["show", "-s", "--format=%s", carrier]))
-      .trim()
-      .replace(/\s*\(#\d+\)$/, "");
-    message = `${subject}\n`;
+    // A merge commit's subject holds only the pull request's number and branch
+    // name, and a branch name can give the answer away.
+    const title = prTitle(
+      await git(mirror, ["show", "-s", "--format=%B", carrier]),
+    );
+    message = `${title || "change"}\n`;
   }
   // The fix's own revert, as it lands in the head tree: where the key's
   // sites go. With a carrier, head.patch holds much more than this.

@@ -8,6 +8,35 @@ import { createHash } from "node:crypto";
 
 export class IncidentCaseError extends Error {}
 
+// A wrong command line. Both commands refuse it: a value that selects nothing
+// must not end as a success that did nothing.
+export class UsageError extends Error {}
+
+export function parseReplicates(value: string): number {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new UsageError("--replicates must be a positive integer");
+  }
+  return n;
+}
+
+export function selectCases(
+  cases: IncidentCase[],
+  ids: string[] | undefined,
+): IncidentCase[] {
+  if (ids === undefined) return cases;
+  const known = new Set(cases.map((c) => c.id));
+  for (const id of ids) {
+    if (!known.has(id)) throw new UsageError(`unknown case id ${id}`);
+  }
+  return cases.filter((c) => ids.includes(c.id));
+}
+
+// The commit a review of this case must have read.
+export function reviewedCommit(c: IncidentCase): string {
+  return c.head ?? c.merge;
+}
+
 export type ProofKind = "m6" | "test" | "adjudicated";
 export type Stratum = "pre-crysk" | "post-crysk";
 export type Split = "dev" | "holdout";

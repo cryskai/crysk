@@ -18,38 +18,31 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import type { FindingsDocument } from "#review/findings";
-import { examDirs, git, mirrorOf, removeTree } from "../hunter-exam/run-case";
+import {
+  examDirs,
+  git,
+  mirrorOf,
+  prTitle,
+  removeTree,
+} from "../hunter-exam/run-case";
 import {
   casesDigest,
   type IncidentCase,
   type IncidentCaseFile,
   parseIncidentCases,
+  parseReplicates,
   type Split,
+  selectCases,
   siteHolds,
   splitOf,
+  UsageError,
 } from "./cases";
 import { gradeIncident } from "./grade";
+import { storedRun } from "./stored";
 
 const ARM_PATTERN = /^[a-z0-9][a-z0-9.-]{1,60}$/;
 const STRATA = ["pre-crysk", "post-crysk"] as const;
 const SUBCOMMANDS = ["plan", "run", "score", "where"] as const;
-
-class UsageError extends Error {}
-
-// The first non-empty line after a "Merge pull request #N from ..." subject,
-// else the subject itself with a trailing " (#N)" removed.
-export function prTitle(message: string): string {
-  const lines = message.split("\n");
-  const subject = (lines[0] ?? "").trim();
-  if (/^Merge pull request #\d+ from \S+/.test(subject)) {
-    const body = lines
-      .slice(1)
-      .map((line) => line.trim())
-      .find((line) => line !== "");
-    return body ?? "";
-  }
-  return subject.replace(/ \(#\d+\)$/, "").trim();
-}
 
 function homeDir(): string {
   return path.dirname(examDirs().runs);
@@ -116,11 +109,7 @@ function parseOptions(args: string[]): Options {
         break;
       }
       case "--replicates": {
-        const n = Number(takeValue());
-        if (!Number.isInteger(n) || n < 1) {
-          throw new UsageError("--replicates must be a positive integer");
-        }
-        opts.replicates = n;
+        opts.replicates = parseReplicates(takeValue());
         break;
       }
       default:
@@ -148,14 +137,7 @@ async function loadSelection(opts: Options): Promise<Selection> {
   const casesPath = opts.cases ? path.resolve(opts.cases) : defaultCasesPath();
   const raw = await readFile(casesPath, "utf8");
   const file = parseIncidentCases(raw);
-  let cases = file.cases;
-  if (opts.caseIds) {
-    const known = new Set(file.cases.map((c) => c.id));
-    for (const id of opts.caseIds) {
-      if (!known.has(id)) throw new UsageError(`unknown case id ${id}`);
-    }
-    cases = cases.filter((c) => opts.caseIds?.includes(c.id));
-  }
+  let cases = selectCases(file.cases, opts.caseIds);
   if (opts.split) {
     const split = opts.split;
     cases = cases.filter((c) => splitOf(c.id) === split);
@@ -215,10 +197,11 @@ async function exportTree(
 ): Promise<void> {
   const proc = Bun.spawn(
     [
-      "sh",
+      // Not sh: dash, the sh of Debian and Ubuntu, may not have pipefail.
+      "bash",
       "-c",
       'set -o pipefail; git -C "$1" archive "$2" | tar -x -C "$3"',
-      "sh",
+      "bash",
       mirror,
       rev,
       dest,
@@ -367,14 +350,17 @@ async function plan(opts: Options): Promise<void> {
       );
     }
     let caseStored = 0;
+    let caseStale = 0;
     for (let k = 1; k <= opts.replicates; k += 1) {
-      if (existsSync(findingsPathOf(runDirOf(arm, c.id, k)))) caseStored += 1;
+      const state = await storedRun(runDirOf(arm, c.id, k), c);
+      if (state === "current") caseStored += 1;
+      if (state === "stale") caseStale += 1;
     }
-    const caseToBuy = opts.replicates - caseStored;
+    const caseToBuy = opts.replicates - caseStored - caseStale;
     stored += caseStored;
     toBuy += caseToBuy;
     console.log(
-      `${c.id} ${c.stratum} ${splitOf(c.id)} pr#${c.pr} lines=${lines} stored=${caseStored}/${opts.replicates} buy=${caseToBuy}`,
+      `${c.id} ${c.stratum} ${splitOf(c.id)} pr#${c.pr} lines=${lines} stored=${caseStored}/${opts.replicates} buy=${caseToBuy}${caseStale > 0 ? ` STALE=${caseStale}` : ""}`,
     );
   }
   console.log(
@@ -386,6 +372,17 @@ async function plan(opts: Options): Promise<void> {
 async function run(opts: Options): Promise<void> {
   const arm = requireArm(opts);
   const { cases } = await loadSelection(opts);
+  // Before anything is bought: an arm that mixes commits cannot be read.
+  for (const c of cases) {
+    for (let k = 1; k <= opts.replicates; k += 1) {
+      const runDir = runDirOf(arm, c.id, k);
+      if ((await storedRun(runDir, c)) === "stale") {
+        throw new UsageError(
+          `${runDir} does not hold a review of the commit ${c.id} names now; use another --arm`,
+        );
+      }
+    }
+  }
   let total = 0;
   let ok = 0;
   for (const c of cases) {
@@ -429,7 +426,10 @@ async function score(opts: Options): Promise<void> {
     const replicates: ScoredReplicate[] = [];
     for (let k = 1; k <= opts.replicates; k += 1) {
       const dir = runDirOf(arm, c.id, k);
-      if (existsSync(findingsPathOf(dir))) {
+      const state = await storedRun(dir, c);
+      if (state === "stale") {
+        replicates.push({ replicate: k, outcome: "stale" });
+      } else if (state === "current") {
         const doc = JSON.parse(
           await readFile(findingsPathOf(dir), "utf8"),
         ) as FindingsDocument;
@@ -485,7 +485,7 @@ async function score(opts: Options): Promise<void> {
     for (const row of rows) {
       const outcome = row.replicates[k - 1]?.outcome ?? "not-run";
       counts[outcome] = (counts[outcome] ?? 0) + 1;
-      if (outcome === "not-run") continue;
+      if (outcome === "not-run" || outcome === "stale") continue;
       const bucket = perStratum[row.stratum];
       if (!bucket) continue;
       bucket.of += 1;

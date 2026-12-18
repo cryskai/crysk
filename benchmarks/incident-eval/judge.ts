@@ -25,13 +25,19 @@ import {
 } from "../../src/harness/single-step";
 import { resolveRunClaudeCredential } from "../../src/security/claude-credential";
 import { examDirs, git, mirrorOf } from "../hunter-exam/run-case";
-import { type IncidentCase, parseIncidentCases } from "./cases";
+import {
+  type IncidentCase,
+  parseIncidentCases,
+  parseReplicates,
+  selectCases,
+} from "./cases";
 import {
   candidatesOf,
   gradeIncident,
   gradeWith,
   type IncidentCandidate,
 } from "./grade";
+import { storedRun } from "./stored";
 
 const JUDGE_MODEL = "sonnet";
 const FIX_DIFF_MAX_LINES = 300;
@@ -177,7 +183,7 @@ function parseOptions(args: string[]): Options {
     else if (flag === "--cases") opts.cases = value;
     else if (flag === "--defects") opts.defects = value;
     else if (flag === "--case") opts.caseIds = value.split(",");
-    else if (flag === "--replicates") opts.replicates = Number(value);
+    else if (flag === "--replicates") opts.replicates = parseReplicates(value);
     else throw new Error(`unknown option ${flag}`);
     i += 1;
   }
@@ -264,9 +270,7 @@ async function main(argv: string[]): Promise<number> {
   const defectsPath =
     opts.defects ?? path.join(home(), "incidents", "defects.json");
   const all = parseIncidentCases(await readFile(casesPath, "utf8")).cases;
-  const cases = opts.caseIds
-    ? all.filter((c) => opts.caseIds?.includes(c.id))
-    : all;
+  const cases = selectCases(all, opts.caseIds);
   const keys = (
     JSON.parse(await readFile(defectsPath, "utf8")) as {
       defects: Record<string, DefectKey>;
@@ -296,8 +300,16 @@ async function main(argv: string[]): Promise<number> {
           `r${k}`,
         );
         const findingsPath = path.join(runDir, "findings.json");
-        if (!existsSync(findingsPath)) {
+        const state = await storedRun(runDir, c);
+        if (state === "absent") {
           console.log(`${c.id.padEnd(24)} r${k} not-run`);
+          continue;
+        }
+        if (state === "stale") {
+          errors += 1;
+          console.log(
+            `${c.id.padEnd(24)} r${k} stale: not a review of the commit the case names now`,
+          );
           continue;
         }
         const doc = JSON.parse(
@@ -385,7 +397,7 @@ async function main(argv: string[]): Promise<number> {
       `cross: ${crossSame} same of ${crossPairs} claims (every one is a judge false positive)`,
     );
   }
-  if (errors > 0) console.log(`judge errors (infra, not verdicts): ${errors}`);
+  if (errors > 0) console.log(`errors (not verdicts): ${errors}`);
   return errors > 0 ? 1 : 0;
 }
 

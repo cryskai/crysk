@@ -265,6 +265,21 @@ export interface CaseSource {
 // them build at once.
 const mirrors = new Map<string, Promise<string>>();
 
+// The first non-empty line after a "Merge pull request #N from ..." subject,
+// else the subject itself with a trailing " (#N)" removed.
+export function prTitle(message: string): string {
+  const lines = message.split("\n");
+  const subject = (lines[0] ?? "").trim();
+  if (/^Merge pull request #\d+ from \S+/.test(subject)) {
+    const body = lines
+      .slice(1)
+      .map((line) => line.trim())
+      .find((line) => line !== "");
+    return body ?? "";
+  }
+  return subject.replace(/ \(#\d+\)$/, "").trim();
+}
+
 export async function mirrorOf(
   source: CaseSource,
   reposDir: string,
