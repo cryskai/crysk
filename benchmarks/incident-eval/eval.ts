@@ -25,6 +25,7 @@ import {
   type IncidentCaseFile,
   parseIncidentCases,
   type Split,
+  siteHolds,
   splitOf,
 } from "./cases";
 import { gradeIncident } from "./grade";
@@ -171,17 +172,39 @@ function shortstatLines(shortstat: string): number {
   );
 }
 
+interface ReviewRange {
+  mirror: string;
+  base: string;
+  head: string;
+}
+
+// The two commits a case reviews, after checking that the head still holds the
+// defect at every site. A case with its own `head` starts where that commit
+// left the target branch: the merge's first parent may have moved on since.
+async function reviewRange(c: IncidentCase): Promise<ReviewRange> {
+  const repos = examDirs().repos;
+  const mirror = await mirrorOf({ repo: c.repo, commit: c.merge }, repos);
+  let base = `${c.merge}^1`;
+  let head = c.merge;
+  if (c.head !== undefined) {
+    await mirrorOf({ repo: c.repo, commit: c.head }, repos);
+    head = c.head;
+    base = (await git(mirror, ["merge-base", `${c.merge}^1`, head])).trim();
+  }
+  for (const site of c.sites) {
+    const text = await git(mirror, ["show", `${head}:${site.path}`]);
+    if (!siteHolds(site, text)) {
+      throw new Error(
+        `${head.slice(0, 9)} does not hold the defect at ${site.path}:${site.start_line}`,
+      );
+    }
+  }
+  return { mirror, base, head };
+}
+
 async function changedLines(c: IncidentCase): Promise<number> {
-  const mirror = await mirrorOf(
-    { repo: c.repo, commit: c.merge },
-    examDirs().repos,
-  );
-  const shortstat = await git(mirror, [
-    "diff",
-    "--shortstat",
-    `${c.merge}^1`,
-    c.merge,
-  ]);
+  const { mirror, base, head } = await reviewRange(c);
+  const shortstat = await git(mirror, ["diff", "--shortstat", base, head]);
   return shortstatLines(shortstat);
 }
 
@@ -234,10 +257,7 @@ async function runOne(
   arm: string,
   replicate: number,
 ): Promise<RunOutcome> {
-  const mirror = await mirrorOf(
-    { repo: c.repo, commit: c.merge },
-    examDirs().repos,
-  );
+  const { mirror, base, head } = await reviewRange(c);
   await mkdir(examDirs().work, { recursive: true });
   const tmp = await mkdtemp(path.join(examDirs().work, "w-"));
   try {
@@ -248,7 +268,7 @@ async function runOne(
     await git(repo, ["config", "user.name", "reviewer"]);
     await git(repo, ["config", "commit.gpgsign", "false"]);
 
-    await exportTree(mirror, `${c.merge}^1`, repo);
+    await exportTree(mirror, base, repo);
     await dropEngineConfig(repo);
     // -f: a file the project tracks despite its .gitignore must not drop out
     // of one side and show up as a change the pull request never made.
@@ -259,7 +279,7 @@ async function runOne(
       if (entry === ".git") continue;
       await rm(path.join(repo, entry), { recursive: true, force: true });
     }
-    await exportTree(mirror, c.merge, repo);
+    await exportTree(mirror, head, repo);
     await dropEngineConfig(repo);
     // -f: a file the project tracks despite its .gitignore must not drop out
     // of one side and show up as a change the pull request never made.
@@ -312,6 +332,8 @@ async function runOne(
           replicate,
           pr: c.pr,
           merge: c.merge,
+          head,
+          base,
           engine_sha: engineSha,
           engine_dirty: engineDirty,
           exit_code: exitCode,

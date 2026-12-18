@@ -16,6 +16,10 @@ export interface IncidentSiteSpec {
   path: string;
   start_line: number;
   end_line: number;
+  // Text of the defective code, found inside the site's lines in the reviewed
+  // tree. WHY: five cases once reviewed a merge that already held the fix made
+  // inside the same pull request, and read as misses.
+  contains: string;
 }
 
 export interface IncidentCase {
@@ -23,6 +27,9 @@ export interface IncidentCase {
   repo: string;
   pr: number;
   merge: string;
+  // The commit to review when the defect did not survive to the merge, because
+  // the pull request fixed it before merging. Absent: the merge is reviewed.
+  head?: string;
   sites: IncidentSiteSpec[];
   proof: ProofKind;
   stratum: Stratum;
@@ -35,7 +42,7 @@ export interface IncidentCaseFile {
 }
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{2,79}$/;
-const MERGE_PATTERN = /^[0-9a-f]{40}$/;
+const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
 const PROOFS: readonly ProofKind[] = ["m6", "test", "adjudicated"];
 const STRATA: readonly Stratum[] = ["pre-crysk", "post-crysk"];
 
@@ -73,7 +80,26 @@ function parseSite(raw: unknown, at: string): IncidentSiteSpec {
   const start = int("start_line");
   const end = int("end_line");
   must(end >= start, `${at}.end_line (${end}) is before start_line (${start})`);
-  return { path, start_line: start, end_line: end };
+  must(
+    typeof s.contains === "string" && s.contains.trim().length > 0,
+    `${at}.contains required`,
+  );
+  return {
+    path,
+    start_line: start,
+    end_line: end,
+    contains: s.contains as string,
+  };
+}
+
+// Whether the reviewed tree still holds the defective code at this site. It
+// proves the keyed lines are there, not that no guard was added elsewhere.
+export function siteHolds(site: IncidentSiteSpec, fileText: string): boolean {
+  return fileText
+    .split("\n")
+    .slice(site.start_line - 1, site.end_line)
+    .join("\n")
+    .includes(site.contains);
 }
 
 function parseCase(raw: unknown, i: number): IncidentCase {
@@ -94,8 +120,13 @@ function parseCase(raw: unknown, i: number): IncidentCase {
     `${at}.pr must be a positive integer`,
   );
   must(
-    typeof c.merge === "string" && MERGE_PATTERN.test(c.merge),
+    typeof c.merge === "string" && COMMIT_PATTERN.test(c.merge),
     `${at}.merge must be 40 lowercase hex characters`,
+  );
+  must(
+    c.head === undefined ||
+      (typeof c.head === "string" && COMMIT_PATTERN.test(c.head)),
+    `${at}.head must be 40 lowercase hex characters`,
   );
   must(Array.isArray(c.sites), `${at}.sites must be an array`);
   const rawSites = c.sites as unknown[];
@@ -121,6 +152,7 @@ function parseCase(raw: unknown, i: number): IncidentCase {
     repo: c.repo as string,
     pr: c.pr as number,
     merge: c.merge as string,
+    ...(c.head === undefined ? {} : { head: c.head as string }),
     sites,
     proof: c.proof as ProofKind,
     stratum: c.stratum as Stratum,

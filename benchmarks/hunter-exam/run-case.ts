@@ -301,6 +301,16 @@ export async function mirrorOf(
     ]).catch(() => undefined);
   }
   if (!(await has())) {
+    // A force-push drops a reviewed commit from every branch while the host
+    // still serves it by id. The ref keeps it from being collected.
+    await git(dir, [
+      "fetch",
+      "--quiet",
+      "origin",
+      `${source.commit}:refs/kept/${source.commit}`,
+    ]).catch(() => undefined);
+  }
+  if (!(await has())) {
     throw new Error(`commit ${source.commit} is not in ${source.repo}`);
   }
   return dir;

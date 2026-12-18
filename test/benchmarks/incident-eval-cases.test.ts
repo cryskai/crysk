@@ -5,6 +5,7 @@ import {
   casesDigest,
   IncidentCaseError,
   parseIncidentCases,
+  siteHolds,
   splitOf,
 } from "../../benchmarks/incident-eval/cases";
 
@@ -19,7 +20,14 @@ function caseOf(
     repo: "https://github.com/calcom/cal.com.git",
     pr: 1234,
     merge: MERGE_A,
-    sites: [{ path: "packages/lib/date.ts", start_line: 10, end_line: 24 }],
+    sites: [
+      {
+        path: "packages/lib/date.ts",
+        start_line: 10,
+        end_line: 24,
+        contains: "x",
+      },
+    ],
     proof: "test",
     stratum: "pre-crysk",
     what: "timezone offset dropped on recurring bookings",
@@ -38,8 +46,18 @@ describe("parseIncidentCases", () => {
       pr: 99,
       merge: MERGE_B,
       sites: [
-        { path: "src/cache/store.ts", start_line: 5, end_line: 5 },
-        { path: "src/cache/keys.ts", start_line: 1, end_line: 3 },
+        {
+          path: "src/cache/store.ts",
+          start_line: 5,
+          end_line: 5,
+          contains: "x",
+        },
+        {
+          path: "src/cache/keys.ts",
+          start_line: 1,
+          end_line: 3,
+          contains: "x",
+        },
       ],
       proof: "adjudicated",
       stratum: "post-crysk",
@@ -53,7 +71,14 @@ describe("parseIncidentCases", () => {
       repo: "https://github.com/calcom/cal.com.git",
       pr: 1234,
       merge: MERGE_A,
-      sites: [{ path: "packages/lib/date.ts", start_line: 10, end_line: 24 }],
+      sites: [
+        {
+          path: "packages/lib/date.ts",
+          start_line: 10,
+          end_line: 24,
+          contains: "x",
+        },
+      ],
       proof: "test",
       stratum: "pre-crysk",
       what: "timezone offset dropped on recurring bookings",
@@ -104,21 +129,27 @@ describe("parseIncidentCases", () => {
   });
 
   test("a site path without a slash throws", () => {
-    const sites = [{ path: "date.ts", start_line: 1, end_line: 2 }];
+    const sites = [
+      { path: "date.ts", start_line: 1, end_line: 2, contains: "x" },
+    ];
     expect(() => parseIncidentCases(fileOf([caseOf({ sites })]))).toThrow(
       IncidentCaseError,
     );
   });
 
   test("a site path starting with a slash throws", () => {
-    const sites = [{ path: "/abs/path/date.ts", start_line: 1, end_line: 2 }];
+    const sites = [
+      { path: "/abs/path/date.ts", start_line: 1, end_line: 2, contains: "x" },
+    ];
     expect(() => parseIncidentCases(fileOf([caseOf({ sites })]))).toThrow(
       IncidentCaseError,
     );
   });
 
   test("end_line before start_line throws", () => {
-    const sites = [{ path: "a/b.ts", start_line: 9, end_line: 3 }];
+    const sites = [
+      { path: "a/b.ts", start_line: 9, end_line: 3, contains: "x" },
+    ];
     expect(() => parseIncidentCases(fileOf([caseOf({ sites })]))).toThrow(
       IncidentCaseError,
     );
@@ -134,6 +165,34 @@ describe("parseIncidentCases", () => {
     expect(() =>
       parseIncidentCases(fileOf([caseOf({ stratum: "x" })])),
     ).toThrow(IncidentCaseError);
+  });
+});
+
+describe("head and contains", () => {
+  test("a case keeps its head, and a malformed one throws", () => {
+    const parsed = parseIncidentCases(fileOf([caseOf({ head: MERGE_B })]));
+    expect(parsed.cases[0]?.head).toBe(MERGE_B);
+    expect(() =>
+      parseIncidentCases(fileOf([caseOf({ head: "abc123" })])),
+    ).toThrow(IncidentCaseError);
+  });
+
+  test("a site without its defect text throws", () => {
+    const sites = [{ path: "a/b.ts", start_line: 1, end_line: 2 }];
+    expect(() => parseIncidentCases(fileOf([caseOf({ sites })]))).toThrow(
+      /contains required/,
+    );
+  });
+
+  test("siteHolds reads only the site's own lines", () => {
+    const site = {
+      path: "a/b.ts",
+      start_line: 2,
+      end_line: 3,
+      contains: "bug",
+    };
+    expect(siteHolds(site, "one\ntwo\nthe bug\nfour")).toBe(true);
+    expect(siteHolds(site, "the bug\ntwo\nthree\nthe bug")).toBe(false);
   });
 });
 
