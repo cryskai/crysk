@@ -38,6 +38,7 @@ import {
   git,
   materializeCase,
   mirrorOf,
+  prTitle,
   removedCommentLines,
   removeTree,
   sweepWork,
@@ -286,10 +287,15 @@ try {
     const whole = path.join(tmp, "carrier.patch");
     await writeFile(
       whole,
+      // A diff against the first parent, not `git show`: on a pull request's
+      // merge commit `git show` prints only the combined diff of conflicting
+      // hunks, which for a clean merge is nothing, and the case would review
+      // an empty change. Against the first parent it is the whole pull request;
+      // on an ordinary commit it is the same as before.
       await git(mirror, [
-        "show",
-        "--format=",
+        "diff",
         "--binary",
+        `${carrier}^1`,
         carrier,
         "--",
         ".",
@@ -313,10 +319,12 @@ try {
     }
     await git(tree, ["add", "-A"]);
     await git(tree, ["commit", "-q", "-m", "carrier"]);
-    const subject = (await git(mirror, ["show", "-s", "--format=%s", carrier]))
-      .trim()
-      .replace(/\s*\(#\d+\)$/, "");
-    message = `${subject}\n`;
+    // A merge commit's subject holds only the pull request's number and branch
+    // name, and a branch name can give the answer away.
+    const title = prTitle(
+      await git(mirror, ["show", "-s", "--format=%B", carrier]),
+    );
+    message = `${title || "change"}\n`;
   }
   // The fix's own revert, as it lands in the head tree: where the key's
   // sites go. With a carrier, head.patch holds much more than this.
