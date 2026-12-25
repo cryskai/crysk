@@ -5,7 +5,7 @@
 // the hunts and the refutation themselves.
 
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, mkdir, realpath } from "node:fs/promises";
+import { chmod, mkdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import {
   type MaterialityVerdict,
@@ -112,6 +112,7 @@ import {
   type RunSummary,
   type SkillOutput,
 } from "#review/findings";
+import { type FetchLike, fetchLibraries } from "#review/library-source";
 import {
   applyMaterialityVerdicts,
   codeWindow,
@@ -136,6 +137,13 @@ import {
   resolveSpecialty,
   validateReviewSpec,
 } from "#review/spec";
+import {
+  confirmedSuspicion,
+  type HunterSuspicion,
+  parseSuspicions,
+  SUSPICIONS_CONTRACT,
+  suspicionClaim,
+} from "#review/suspicions";
 import type {
   AdjudicationOutcome,
   AdjudicationSubject,
@@ -338,7 +346,9 @@ export interface PipelineInput {
   // refuter's place (review/finding-check.ts). ABSENT, or on a profile the
   // check was not measured on, means the refuter leg runs as before. No `model`
   // seat, for the judge's reason above: its route is the profile's.
-  findingCheck?: { promptPath: string };
+  // `suspicions`: the hunters also hand over what they could not settle, and
+  // the check settles it (review/suspicions.ts).
+  findingCheck?: { promptPath: string; suspicions?: boolean };
   // The PR title (S9, S10): PrTarget.title in PR mode, the reviewed head's
   // commit subject in local mode. Author-controlled, so every reader gets it
   // wrapped as untrusted data. Two steps read it and no others: the
@@ -441,6 +451,8 @@ export interface PipelineInput {
 
 export interface PipelineDeps {
   runner: StepRunner;
+  // How library source is fetched (review/library-source.ts). Absent: `fetch`.
+  fetchLibrary?: FetchLike;
   // D2 PR3: optional transport registry for route admission and runner dispatch
   transportRegistry?: TransportRegistry;
   // The D1-11 readiness evidence the caller already resolved, carried from
@@ -943,10 +955,14 @@ const HUNTER_EMPTY_ALLOWANCE = [
   "failure.",
 ];
 
-function hunterOutputContract(toolsEnabled: boolean): string {
+function hunterOutputContract(
+  toolsEnabled: boolean,
+  suspicions: boolean,
+): string {
   return [
     ...HUNTER_SHAPE_CONTRACT,
     ...(toolsEnabled ? HUNTER_READ_REQUIREMENT : HUNTER_EMPTY_ALLOWANCE),
+    ...(suspicions ? ["", SUSPICIONS_CONTRACT] : []),
   ].join("\n");
 }
 
@@ -1099,6 +1115,7 @@ function hunterPrompt(
   codegraph: boolean,
   intent: PrIntent = { title: "", description: "" },
   batchNote?: string,
+  suspicions = false,
 ): string {
   const wrappedTitle = wrapBlock("pr_title", nonce, intent.title);
   const wrappedDescription = wrapBlock(
@@ -1131,7 +1148,7 @@ function hunterPrompt(
     "`hops_used` and `hop_trail` are self-reported and may be cross-checked",
     "against this run's telemetry MCP-call counts.",
     "",
-    hunterOutputContract(toolsEnabled),
+    hunterOutputContract(toolsEnabled, suspicions),
   ].join("\n");
 }
 
@@ -1458,6 +1475,8 @@ interface FindingCheckRecord {
   // Findings that got a verdict, and findings nobody answered for.
   checked: number;
   unanswered: number;
+  // Only on a run that asked the hunters for suspicions.
+  suspicions?: { asked: number; confirmed: number; libraries: string[] };
   model?: string;
   prompt_sha256?: string;
   duration_ms: number;
@@ -1491,6 +1510,9 @@ interface RunState {
   findingCheck?: FindingCheckRecord;
   // The verdicts that arrived, keyed by finding id.
   findingChecks: Map<string, FindingCheck>;
+  // What the hunters could not settle, and the ones the check confirmed.
+  suspicions: HunterSuspicion[];
+  confirmedSuspicions: Finding[];
   // The findings finish() returns, set just before it writes pipeline.json, so
   // fillRereviewProvenance can record which priors a materiality demotion
   // released. Absent on every road that writes no findings.
@@ -1603,6 +1625,8 @@ export async function runPipeline(
     drafts: [],
     verdicts: new Map(),
     findingChecks: new Map(),
+    suspicions: [],
+    confirmedSuspicions: [],
     verifyVerdicts: new Map(),
     verificationCapped: 0,
     verificationSpawned: 0,
@@ -2088,6 +2112,7 @@ async function execute(
             batches.length,
             allBatchPaths.filter((p) => !batch.paths.includes(p)),
           ),
+      state.findingCheckSeat?.suspicions === true,
     );
     // The rendered body is written run-dir-side as an audit artifact: the
     // exact system prompt each step saw survives next to its draft. With the
@@ -2140,11 +2165,14 @@ async function execute(
             }
           }
         }
-        return validateHunterDraft(extracted, {
+        const draft = validateHunterDraft(extracted, {
           ...(state.resolveProofRef === undefined
             ? {}
             : { resolveProofRef: state.resolveProofRef }),
         });
+        return state.findingCheckSeat?.suspicions === true
+          ? { ...draft, suspicions: parseSuspicions(draft.suspicions) }
+          : draft;
       },
       // Observational tap only; emit() swallows a throwing listener.
       onRetry: (info) => emit(deps, { kind: "step-retry", ...info }),
@@ -2524,6 +2552,11 @@ async function execute(
           hunter: resolveSpecialty(entry.agent),
         });
       }
+      collectSuspicions(
+        state,
+        result.output as HunterDraft,
+        resolveSpecialty(entry.agent),
+      );
     }
   }
 
@@ -3590,6 +3623,7 @@ async function runConsolidation(
 
 interface FindingCheckSeat {
   promptPath: string;
+  suspicions: boolean;
   model: string;
   effort: Effort;
   route?: ResolvedModelRoute;
@@ -3608,6 +3642,7 @@ function findingCheckSeat(
   }
   const seat = {
     promptPath: input.findingCheck.promptPath,
+    suspicions: input.findingCheck.suspicions === true,
     model: profileModelAlias(measured.model),
     effort: measured.effort,
   };
@@ -3639,6 +3674,25 @@ function skippedFindingCheck(
 // The per-agent usage key: one row for the whole fan-out.
 const FINDING_CHECK_AGENT = "finding-check";
 
+// Two hunters, or two parts of a split change, can doubt the same line. A path
+// outside the reviewed tree cannot be posted.
+function collectSuspicions(
+  state: RunState,
+  draft: HunterDraft,
+  hunter: string,
+): void {
+  // Asked for or not, a model can volunteer the field.
+  if (state.findingCheckSeat?.suspicions !== true) return;
+  for (const suspicion of draft.suspicions ?? []) {
+    const { path: file, line } = suspicion;
+    if (state.resolveProofRef?.(file) === false) continue;
+    if (state.suspicions.some((s) => s.path === file && s.line === line)) {
+      continue;
+    }
+    state.suspicions.push({ ...suspicion, hunter });
+  }
+}
+
 // One session per batch of claims, all at once. A batch that dies leaves its
 // findings with no verdict: tierFindings then posts a severe one as advisory,
 // like a dead refuter step, and leaves any other as it was. Only a lost check
@@ -3666,8 +3720,32 @@ async function runFindingCheck(
   };
   state.findingCheck = record;
   const { findings } = tierFindings(state, state.survivors ?? []);
-  if (findings.length === 0) return;
-  emit(deps, { kind: "finding-check-started", findings: findings.length });
+  // Numbered after every finding of the run, so a confirmed one keeps its id.
+  const taken = Math.max(
+    0,
+    ...(state.survivors ?? []).map((s) => Number(s.id.slice(1)) || 0),
+  );
+  const suspicions = state.suspicions.map((suspicion, i) => ({
+    suspicion,
+    id: `F${String(taken + i + 1).padStart(3, "0")}`,
+  }));
+  const claims = [
+    ...findings,
+    ...suspicions.map(({ id, suspicion }) => ({
+      id,
+      path: suspicion.path,
+      line: suspicion.line,
+      claim: suspicionClaim(suspicion),
+    })),
+  ];
+  if (claims.length === 0) return;
+  emit(deps, { kind: "finding-check-started", findings: claims.length });
+  const librariesDir = path.join(input.runDir, "libraries");
+  const libraries = await fetchLibraries(
+    state.suspicions.flatMap((s) => s.libraries),
+    librariesDir,
+    deps.fetchLibrary ?? fetch,
+  );
 
   const raw = await Bun.file(seat.promptPath).text();
   const agent = parseAgentSource(raw);
@@ -3681,12 +3759,13 @@ async function runFindingCheck(
   await writeSystemPrompt(systemPromptPath, agent.body);
 
   const specs: Array<{ ids: string[]; spec: StepSpec; meta: StepMeta }> = [];
-  for (let at = 0; at < findings.length; at += FINDING_CHECK_BATCH) {
-    const batch = findings.slice(at, at + FINDING_CHECK_BATCH);
+  for (let at = 0; at < claims.length; at += FINDING_CHECK_BATCH) {
+    const batch = claims.slice(at, at + FINDING_CHECK_BATCH);
     const prompt = renderFindingCheckPrompt(
       batch,
       options.change,
       options.nonce,
+      libraries,
     );
     // A claim quoting the run's nonce: the batch cannot be asked safely.
     if (prompt === null) continue;
@@ -3715,6 +3794,8 @@ async function runFindingCheck(
   const settled = await Promise.allSettled(
     specs.map(({ spec }) => deps.runner.run(spec)),
   );
+  // Third-party source has no place in a run's artifacts.
+  await rm(librariesDir, { recursive: true, force: true });
   let usage: SessionUsage | undefined;
   let attempts = 0;
   for (const [i, entry] of specs.entries()) {
@@ -3742,6 +3823,18 @@ async function runFindingCheck(
   const lost = findings.filter((f) => !state.findingChecks.has(f.id));
   record.checked = findings.length - lost.length;
   record.unanswered = lost.length;
+  state.confirmedSuspicions = suspicions
+    .map(({ id, suspicion }) =>
+      confirmedSuspicion(id, suspicion, state.findingChecks.get(id)),
+    )
+    .filter((finding) => finding !== undefined);
+  if (seat.suspicions) {
+    record.suspicions = {
+      asked: suspicions.length,
+      confirmed: state.confirmedSuspicions.length,
+      libraries: [...libraries.keys()],
+    };
+  }
   record.duration_ms = Date.now() - startedAt;
   const owed = owedCheckIds(state, state.survivors ?? []);
   if (lost.some((f) => owed.has(f.id))) state.partial = true;
@@ -4157,7 +4250,7 @@ function tierFindings(
   );
   return {
     ...tiered,
-    findings: checked.findings,
+    findings: [...checked.findings, ...state.confirmedSuspicions],
     refuted: [...tiered.refuted, ...checked.refuted],
   };
 }

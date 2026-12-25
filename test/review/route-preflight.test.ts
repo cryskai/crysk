@@ -45,6 +45,15 @@ test("pipelineFindingCheckInput: the prompt path when on, nothing when off", () 
   ).toEqual({
     findingCheck: { promptPath: resolveEngineAssets().findingCheckPromptPath },
   });
+  expect(
+    pipelineFindingCheckInput(
+      { check_findings: true, check_suspicions: true },
+      RUN_PROMPTS,
+    ),
+  ).toMatchObject({ findingCheck: { suspicions: true } });
+  expect(
+    pipelineFindingCheckInput({ check_suspicions: true }, RUN_PROMPTS),
+  ).toEqual({});
 });
 
 describe("buildCliRoutePlan: the materiality judge key (S14)", () => {

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **`check_findings`: one check of every finding, in the refuter's place.** Off by default, and only on the `claude` profile. A Sonnet session reads the change and every finding about to post, and answers whether it is true, whether the change caused it and how much it matters. Minor and pre-existing findings are listed in the summary instead of getting a comment. A severe finding is never removed: one the check cannot confirm posts as advisory, with the reason. See [The finding check](docs/configuration.md#the-finding-check).
+- **`check_suspicions`: what the hunter suspected and could not settle is checked too.** Off by default, and it needs `check_findings`. The check reads the published source of the libraries a suspicion names, downloaded at the pinned version and never run. Only confirmed suspicions are posted, always as advisory. Library names are sent to the public registries. See [Suspicions](docs/configuration.md#suspicions).
 
 ### Changed
 

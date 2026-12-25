@@ -240,6 +240,21 @@ it. It was not measured on `openai`, so there, and in a review with no step on C
 refuter runs. Re-review checks of earlier findings and `/crysk recheck` still use the refuter's model. The key follows
 the rule of `materiality_gate`: a repo file cannot switch it on over a global `false`.
 
+### Suspicions
+
+`"check_suspicions": true` also asks each hunter for what it suspected and could not settle, up to ten per session, and
+sends those doubts through the finding check. It needs `check_findings` and does nothing without it. It is off by default.
+
+- Only a suspicion the check confirms, that this change caused and that matters is posted. It is always advisory, whatever
+  its severity.
+- When a suspicion depends on a library, the hunter names it and Crysk downloads that version's published source for the
+  check to read: npm, PyPI (source archives) and Go modules, eight per review at most. Nothing in it is installed or run,
+  and it is deleted when the check ends. A library that cannot be downloaded is skipped.
+- **The names of those libraries are sent to the public registries**, `registry.npmjs.org`, `pypi.org` and
+  `proxy.golang.org`. Leave this off if your project's private package names must not leave your network.
+- `pipeline.json` records under `finding_check.suspicions` how many were asked, how many were confirmed and which libraries
+  were read.
+
 ### What changed from `routing`
 
 `routing` is gone. A config that still has it, in either file, is refused with the form that replaces it:

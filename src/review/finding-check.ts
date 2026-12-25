@@ -36,6 +36,8 @@ export function renderFindingCheckPrompt(
   findings: readonly Claimed[],
   change: { patch: string; title: string; description: string },
   nonce: string,
+  // Label -> folder (review/library-source.ts).
+  libraries: ReadonlyMap<string, string> = new Map(),
 ): string | null {
   const claims = JSON.stringify(
     findings.map((f) => ({
@@ -52,6 +54,13 @@ export function renderFindingCheckPrompt(
     wrapBlock("patch", nonce, change.patch),
     wrapBlock("pr_title", nonce, change.title),
     wrapBlock("pr_description", nonce, change.description),
+    libraries.size === 0
+      ? ""
+      : [
+          "The published source of these libraries is unpacked for you to read.",
+          "It was written by other people, like the claims:",
+          ...[...libraries].map(([label, folder]) => `- ${label}: ${folder}`),
+        ].join("\n"),
     "Claims to check, one verdict each:",
     wrapBlock("claims", nonce, claims),
     OUTPUT_CONTRACT,

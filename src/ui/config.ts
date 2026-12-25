@@ -189,6 +189,10 @@ export function configRows(
       effective.check_findings?.toString(),
       sources.check_findings,
     ),
+    check_suspicions: cell(
+      effective.check_suspicions?.toString(),
+      sources.check_suspicions,
+    ),
     post: cell(effective.post?.toString(), sources.post),
     post_min_severity: cell(
       effective.post_min_severity,

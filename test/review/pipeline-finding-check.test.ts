@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -483,5 +484,121 @@ describe("finding check: it reads the consolidated list", () => {
     const asked = runner.specs.find((s) => s.name === "finding-check-1");
     expect(asked?.prompt).toContain(merged);
     expect(asked?.prompt).not.toContain(CLAIMS.exporter);
+  });
+});
+
+describe("suspicions: what a hunter could not settle", () => {
+  const SUSPICIONS_ON = {
+    findingCheck: { ...CHECK_ON.findingCheck, suspicions: true },
+  };
+  const doubt = {
+    path: "src/app.ts",
+    line: 70,
+    suspicion: "the list call may follow every page",
+    settles: "whether the second argument is a page size",
+    libraries: [{ ecosystem: "npm", name: "lister", version: "2.1.0" }],
+  };
+  const claimOf = `${doubt.suspicion}\n\nWhat would settle it: ${doubt.settles}`;
+  const withDoubts = (findings: DraftFinding[], suspicions: unknown) => ({
+    ...hunters([]),
+    "hunter-reliability": (spec: StepSpec) =>
+      parsed(spec, JSON.stringify({ findings, suspicions })),
+  });
+  const offline = async (): Promise<Response> =>
+    new Response("", { status: 404 });
+
+  test("a confirmed one posts as advisory, however bad it is", async () => {
+    const input = await makeInput(SUSPICIONS_ON);
+    const runner = new FakeStepRunner({
+      ...withDoubts([severe()], [doubt]),
+      "finding-check": checker({ [claimOf]: { impact: "P0" } }),
+    });
+    const { skillOutput } = await runPipeline(input, {
+      runner,
+      fetchLibrary: offline,
+    });
+    expect(
+      skillOutput.findings.map((f) => [f.id, f.severity, f.tier, f.line]),
+    ).toEqual([
+      ["F001", "BLOCKER", "blocking", 10],
+      ["F002", "BLOCKER", "advisory", 70],
+    ]);
+    expect(skillOutput.findings[1]?.claim).toBe(
+      `${doubt.suspicion} Checked against the code: ${yes.reason}`,
+    );
+    expect(skillOutput.run_status).toBe("complete");
+    expect((await recordOf(input.runDir)).suspicions).toEqual({
+      asked: 1,
+      confirmed: 1,
+      libraries: [],
+    });
+    expect(
+      runner.specs.find((s) => s.name === "hunter-reliability")?.prompt,
+    ).toContain('"suspicions"');
+  });
+
+  test("one the check does not confirm is never posted, nor makes the run partial", async () => {
+    for (const answer of [
+      { holds: "no" },
+      { holds: "unsure" },
+      { from_change: false },
+      { impact: "P3" },
+      undefined,
+    ] as const) {
+      const input = await makeInput(SUSPICIONS_ON);
+      const runner = new FakeStepRunner({
+        ...withDoubts([], [doubt]),
+        "finding-check":
+          answer === undefined ? failed : checker({ [claimOf]: answer }),
+      });
+      const { skillOutput } = await runPipeline(input, {
+        runner,
+        fetchLibrary: offline,
+      });
+      expect(skillOutput.findings).toEqual([]);
+      expect(skillOutput.debug.refuted).toEqual([]);
+      expect(skillOutput.run_status).toBe("complete");
+    }
+  });
+
+  test("the library it names is there for the check to read, and gone afterwards", async () => {
+    const input = await makeInput(SUSPICIONS_ON);
+    const archive = Bun.gzipSync(
+      await new Bun.Archive({ "package/index.js": "paginate()" }).bytes(),
+    );
+    const urls: string[] = [];
+    let seen = "";
+    const runner = new FakeStepRunner({
+      ...withDoubts([], [doubt]),
+      "finding-check": (spec) => {
+        const folder = /npm lister@2\.1\.0: (\S+)/.exec(spec.prompt)?.[1] ?? "";
+        seen = readFileSync(path.join(folder, "package/index.js"), "utf8");
+        return checker()(spec);
+      },
+    });
+    await runPipeline(input, {
+      runner,
+      fetchLibrary: async (url) => {
+        urls.push(url);
+        return new Response(archive);
+      },
+    });
+    expect(urls).toEqual([
+      "https://registry.npmjs.org/lister/-/lister-2.1.0.tgz",
+    ]);
+    expect(seen).toBe("paginate()");
+    expect(existsSync(path.join(input.runDir, "libraries"))).toBe(false);
+  });
+
+  test("off: the hunter is not asked and a volunteered one is ignored", async () => {
+    const input = await makeInput(CHECK_ON);
+    const runner = new FakeStepRunner({
+      ...withDoubts([], [doubt]),
+      "finding-check": checker(),
+    });
+    const { skillOutput } = await runPipeline(input, { runner });
+    expect(skillOutput.findings).toEqual([]);
+    expect(runner.names("finding-check-")).toEqual([]);
+    expect(runner.specs[0]?.prompt).not.toContain("suspicions");
   });
 });

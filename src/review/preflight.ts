@@ -2421,6 +2421,8 @@ export const CONFIG_DIRECTION: Record<keyof LocalConfig, ConfigDirection> = {
   // `capped` for the same reason: it adds a model step to every review that
   // finds something.
   check_findings: "capped",
+  // `capped`: it adds claims to that step and downloads library source.
+  check_suspicions: "capped",
   post: "capped",
   // `person`: a global floor applies to every repo, and a repo file overrides
   // it either way. It changes only what a PR shows, never what a review costs,
@@ -2475,6 +2477,9 @@ export interface LocalConfig {
   // Opt-in check of every finding about to post, in the refuter's place
   // (review/finding-check.ts). Absent means off.
   check_findings?: boolean;
+  // Opt-in: the hunters also hand over what they could not settle, and the
+  // finding check settles it (review/suspicions.ts). Needs `check_findings`.
+  check_suspicions?: boolean;
   post?: boolean;
   // The lowest finding a PR review posts (pr/post-floor.ts). Absent posts all.
   post_min_severity?: PostMinSeverity;
@@ -2785,6 +2790,11 @@ function parseConfigLayer(
     "check_findings",
     file,
   );
+  const checkSuspicions = parseOptionalBoolean(
+    config.check_suspicions,
+    "check_suspicions",
+    file,
+  );
   const post = parseOptionalBoolean(config.post, "post", file);
   const postMinSeverity = parsePostMinSeverity(config.post_min_severity, file);
   const ciReviewPolicy = parseCiReviewPolicyMode(config.ci_review_policy, file);
@@ -2858,6 +2868,9 @@ function parseConfigLayer(
       ? {}
       : { materiality_gate: materialityGate }),
     ...(checkFindings === undefined ? {} : { check_findings: checkFindings }),
+    ...(checkSuspicions === undefined
+      ? {}
+      : { check_suspicions: checkSuspicions }),
     ...(post === undefined ? {} : { post }),
     ...(postMinSeverity === undefined
       ? {}
@@ -3297,6 +3310,12 @@ export function mergeConfig(
     (layer) => layer.check_findings,
     (a, b) => a && b,
   );
+  const checkSuspicions = foldKey(
+    layers,
+    CONFIG_DIRECTION.check_suspicions,
+    (layer) => layer.check_suspicions,
+    (a, b) => a && b,
+  );
   const post = foldKey(
     layers,
     CONFIG_DIRECTION.post,
@@ -3408,6 +3427,9 @@ export function mergeConfig(
     ...(checkFindings.value === undefined
       ? {}
       : { check_findings: checkFindings.value }),
+    ...(checkSuspicions.value === undefined
+      ? {}
+      : { check_suspicions: checkSuspicions.value }),
     ...(post.value === undefined ? {} : { post: post.value }),
     ...(postMinSeverity.value === undefined
       ? {}
@@ -3453,6 +3475,7 @@ export function mergeConfig(
     max_changed_files: maxFiles.source,
     materiality_gate: materialityGate.source,
     check_findings: checkFindings.source,
+    check_suspicions: checkSuspicions.source,
     post: post.source,
     post_min_severity: postMinSeverity.source,
     ci_review_policy: ciReviewPolicy.source,

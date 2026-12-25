@@ -1413,6 +1413,14 @@ function tierExplanationLines(finding: Finding): string[] {
         `confirm it: ${clippedLine(finding.check.reason)}`,
     ];
   }
+  if (
+    finding.check !== undefined &&
+    finding.evidence_class === "insufficient"
+  ) {
+    return [
+      "⚖️ Advisory — the first read could not settle it; a second one confirmed it",
+    ];
+  }
   // `not_submitted` never reached the refuter, so "the refuter returned" it
   // would be false, and printing the engine's word here would contradict the
   // header, which says `refuter: unchecked` (refuterLabel).

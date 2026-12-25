@@ -1492,6 +1492,7 @@ function messageOf(run: () => unknown): string {
 const PRE_C5_LOCAL_KEYS = [
   "agents_dir",
   "check_findings",
+  "check_suspicions",
   "ci_admission_observe_only",
   "ci_advisory_weight",
   "ci_blocking_weight",
@@ -1532,6 +1533,7 @@ describe("CONFIG_DIRECTION", () => {
       max_changed_files: 150,
       materiality_gate: false,
       check_findings: false,
+      check_suspicions: false,
       post: false,
       post_min_severity: "warning",
       ci_review_policy: "risk_aware",
@@ -1574,6 +1576,7 @@ describe("CONFIG_DIRECTION", () => {
       max_changed_files: "capped",
       materiality_gate: "capped",
       check_findings: "capped",
+      check_suspicions: "capped",
       post: "capped",
       post_min_severity: "person",
       ci_review_policy: "repo",
@@ -1618,6 +1621,7 @@ describe("parseGlobalConfig", () => {
       max_verification_steps: 2,
       materiality_gate: false,
       check_findings: false,
+      check_suspicions: false,
       post: true,
     };
     expect(parseGlobalConfig(JSON.stringify(admitted))).toEqual(
@@ -1836,9 +1840,9 @@ describe("mergeConfig", () => {
     expect(enabled(undefined, undefined).effective.summary).toBeUndefined();
   });
 
-  test("post, materiality_gate and check_findings are folded with boolean AND (capped)", () => {
+  test("post, materiality_gate and both checks are folded with boolean AND (capped)", () => {
     const mergeBool = (
-      key: "post" | "materiality_gate" | "check_findings",
+      key: "post" | "materiality_gate" | "check_findings" | "check_suspicions",
       global?: boolean,
       repo?: boolean,
     ) =>
@@ -1847,7 +1851,12 @@ describe("mergeConfig", () => {
         repo === undefined ? {} : layer({ [key]: repo }),
       );
 
-    for (const key of ["post", "materiality_gate", "check_findings"] as const) {
+    for (const key of [
+      "post",
+      "materiality_gate",
+      "check_findings",
+      "check_suspicions",
+    ] as const) {
       // Both true -> repo true
       const tt = mergeBool(key, true, true);
       expect(tt.effective[key]).toBe(true);
@@ -1980,6 +1989,7 @@ describe("mergeConfig", () => {
       max_changed_files: "default",
       materiality_gate: "default",
       check_findings: "default",
+      check_suspicions: "default",
       post: "default",
       post_min_severity: "default",
       ci_review_policy: "default",

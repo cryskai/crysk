@@ -173,13 +173,18 @@ export function pipelineMaterialityInput(
 // The finding check (review/finding-check.ts), OFF by default and config-only
 // like the gate above (`check_findings`).
 export function pipelineFindingCheckInput(
-  config: Pick<ConfigLayer, "check_findings">,
+  config: Pick<ConfigLayer, "check_findings" | "check_suspicions">,
   prompts: RunPromptOptions,
-): { findingCheck: { promptPath: string } } | Record<string, never> {
+):
+  | { findingCheck: { promptPath: string; suspicions?: true } }
+  | Record<string, never> {
   return resolveFindingCheck(config)
     ? {
         findingCheck: {
           promptPath: enginePromptPath("finding-check.md", prompts),
+          ...(config.check_suspicions === true
+            ? { suspicions: true as const }
+            : {}),
         },
       }
     : {};

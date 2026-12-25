@@ -2435,6 +2435,7 @@ describe("assembly", () => {
         ci_admission_observe_only: "default" as const,
         materiality_gate: "default" as const,
         check_findings: "default" as const,
+        check_suspicions: "default" as const,
       },
       global_present: true,
     };
