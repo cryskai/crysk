@@ -188,6 +188,7 @@ describe("engine-owned prompts: the profile's set over default (S4)", () => {
     "consolidate.md": assets.consolidatePromptPath,
     "summarizer.md": assets.summarizerPromptPath,
     "materiality.md": assets.materialityPromptPath,
+    "finding-check.md": assets.findingCheckPromptPath,
     "verifier.md": assets.verifierPromptPath,
   };
 

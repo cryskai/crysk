@@ -153,6 +153,7 @@ const MIGRATED_DOMAINS: MigratedDomain[] = [
       "dedupe",
       "drafts",
       "exit-code",
+      "finding-check",
       "findings",
       "findings-conformance",
       "materiality-gate",

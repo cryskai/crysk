@@ -662,6 +662,7 @@ const provenance = (
     max_changed_lines: "default",
     max_changed_files: "default",
     materiality_gate: "default",
+    check_findings: "default",
     post: "default",
     post_min_severity: "default",
     ci_review_policy: "default",

@@ -2260,6 +2260,29 @@ describe("finding header refuter verdict", () => {
     );
   });
 
+  test("a checked finding names the check's answer, and says why it lost the blocking tier", () => {
+    const body = renderInlineComment(
+      finding({
+        id: "F001",
+        severity: "CRITICAL",
+        tier: "advisory",
+        refuter_verdict: "inconclusive",
+        check: {
+          holds: "unsure",
+          from_change: true,
+          impact: "P1",
+          reason: "it depends on the SDK,\nwhich is not in the repository",
+        },
+      }),
+      HEAD,
+    );
+    expect(headerLineOf(body).endsWith(" · check: unsure")).toBe(true);
+    expect(body).toContain(
+      "did not confirm it: it depends on the SDK, which is not in the repository",
+    );
+    expect(body).not.toContain("refuter");
+  });
+
   test("the badge parser still reads the new header", () => {
     const body = renderInlineComment(
       finding({
@@ -2900,6 +2923,26 @@ describe("renderPrComment — a compact Outside Diff entry keeps its tier", () =
     expect(outsideDiffBlockingCount(body)).toBe(1);
     expect(outsideDiffBlockingPaths(body)).toEqual(["src/never-a.ts"]);
   });
+});
+
+test("a review with only minor findings does not claim it found none", () => {
+  const minor = finding({ id: "F001", path: "src/a.ts", line: 3 });
+  const body = renderPrComment(
+    doc({ findings: [] }),
+    undefined,
+    undefined,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    [minor],
+  );
+  expect(body).toContain("## ✅ Only minor or pre-existing findings");
+  expect(body).toContain("- `src/a.ts:3` ");
+  expect(body).not.toContain("No issues found");
 });
 
 describe("renderPrComment — Outside Diff entries name their row", () => {

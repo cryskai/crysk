@@ -107,6 +107,7 @@ import {
   claudeAuthorityRequired,
   isBundledAgentsDir,
   pipelineConsolidateInput,
+  pipelineFindingCheckInput,
   pipelineMaterialityInput,
   pipelineSummarizerInput,
   pipelineVerifierInput,
@@ -970,6 +971,9 @@ export async function reviewPr(
               ...(skipDiscovery
                 ? {}
                 : pipelineMaterialityInput(config, { profile })),
+              ...(skipDiscovery
+                ? {}
+                : pipelineFindingCheckInput(config, { profile })),
               prTitle: target.title,
               prDescription: target.body,
               ...(resolveSharedPrefix(options) ? { sharedPrefix: true } : {}),

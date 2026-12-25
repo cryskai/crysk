@@ -7,6 +7,7 @@ import {
   BUNDLED_AGENT_FILES,
   CI_SETUP_SKILL_FILES,
   CONSOLIDATE_PROMPT_PATH,
+  FINDING_CHECK_PROMPT_PATH,
   GENERAL_SKILL_FILES,
   MATERIALITY_PROMPT_PATH,
   PR_SKILL_FILES,
@@ -22,6 +23,7 @@ export interface EngineAssets {
   bundledAgentFiles: Record<string, string>; // logical filename → path, from the manifest (every mode)
   defaultAgentsDir: string; // the prompts/default dir in dev/npm, or embedded asset directory when compiled
   consolidatePromptPath: string;
+  findingCheckPromptPath: string;
   materialityPromptPath: string;
   summarizerPromptPath: string;
   verifierPromptPath: string;
@@ -117,6 +119,7 @@ export function resolveEngineAssets(): EngineAssets {
     bundledAgentFiles,
     defaultAgentsDir,
     consolidatePromptPath: resolveBundledFilePath(CONSOLIDATE_PROMPT_PATH),
+    findingCheckPromptPath: resolveBundledFilePath(FINDING_CHECK_PROMPT_PATH),
     materialityPromptPath: resolveBundledFilePath(MATERIALITY_PROMPT_PATH),
     summarizerPromptPath: resolveBundledFilePath(SUMMARIZER_PROMPT_PATH),
     verifierPromptPath: resolveBundledFilePath(VERIFIER_PROMPT_PATH),

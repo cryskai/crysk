@@ -223,6 +223,23 @@ blocking). It takes model names only, never an effort, and neither `--model` nor
 it. Without `models.judge` it runs on the profile's judge: `claude:sonnet-latest` on `claude`,
 `opencode:openai/gpt-6.1-terra` on `openai`. It has no fallback: it keeps the first model of its list.
 
+### The finding check
+
+`"check_findings": true` replaces the refuter with one check of every finding about to post, severe or not. It is off
+by default. The model gets the change and the claims, ten per session, and never a finding's severity. For each claim it
+answers whether it is true, whether this change caused it and how much it matters:
+
+- A severe finding is never removed. If the check cannot confirm it, it posts as advisory and its comment says why. One
+  that rests on `deterministic` evidence keeps blocking, as it does with the refuter.
+- A minor finding, or one that was there before the change, gets no comment of its own: the summary lists it.
+- Any other finding the code contradicts is left out, and stays in `debug.refuted` in `findings.json`.
+- If the check fails, a severe finding that needed it posts as advisory and the review is marked partial.
+
+It runs on `claude:sonnet-latest` at `medium`, the route it was measured on, and neither `--model` nor `models` moves
+it. It was not measured on `openai`, so there, and in a review with no step on Claude, the key changes nothing and the
+refuter runs. Re-review checks of earlier findings and `/crysk recheck` still use the refuter's model. The key follows
+the rule of `materiality_gate`: a repo file cannot switch it on over a global `false`.
+
 ### What changed from `routing`
 
 `routing` is gone. A config that still has it, in either file, is refused with the form that replaces it:

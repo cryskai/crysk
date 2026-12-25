@@ -487,7 +487,13 @@ export interface BuildRoutePlanInput {
   // when the gate is enabled, so a run with the gate off keeps its plan's step
   // keys and fingerprint byte for byte.
   readonly materiality?: true;
+  // The finding check (review/finding-check.ts). Present only when it is
+  // enabled, for the judge's reason above.
+  readonly findingCheck?: true;
 }
+
+// The step key the finding check runs under in every route plan.
+export const FINDING_CHECK_STEP_KEY = "finding-check";
 
 // The step key the materiality judge runs under in every route plan.
 export const MATERIALITY_STEP_KEY = "materiality";
@@ -631,6 +637,26 @@ export function buildResolvedRoutePlan(
         models: input.models,
       }),
     );
+  }
+  // Pinned to the profile's measured route, like the judge: neither `--model`
+  // nor `models` moves it. It joins only a plan that already runs a step on its
+  // backend and provider, so a run with no Claude credential keeps its refuter
+  // instead of failing admission.
+  if (input.findingCheck && profile.findingCheck !== undefined) {
+    const { model, effort } = profile.findingCheck;
+    const check = stepRouteFor(FINDING_CHECK_STEP_KEY, "other", {
+      name: parseModelName(model),
+      ...(effort === undefined ? {} : { effort }),
+    });
+    if (
+      stepRoutes.some(
+        (s) =>
+          s.route.backend === check.route.backend &&
+          s.route.provider === check.route.provider,
+      )
+    ) {
+      stepRoutes.push(check);
+    }
   }
   if (input.materiality) {
     // No `cliModel` and no `models.default` on purpose (judgeModelChoice).

@@ -1,0 +1,487 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { resolveProfile } from "#model/profiles";
+import type { DraftFinding, HunterDraft } from "#review/drafts";
+import type { FindingCheck } from "#review/finding-check";
+import {
+  mergeRunEnvelope,
+  type Telemetry,
+  validateFindingsDocument,
+} from "#review/findings";
+import { type PipelineInput, runPipeline } from "#review/pipeline";
+import type { StepResult, StepRunner, StepSpec } from "#review/step-runner";
+import type { SessionUsage } from "../../src/usage";
+
+// The finding check's pipeline wiring: it takes the refuter's place, reads the
+// consolidated list, and a check that never answered costs a severe finding its
+// blocking tier and nothing else. The fake runs the real parser (spec.parse).
+
+type StepScript = Record<string, (spec: StepSpec) => StepResult>;
+
+class FakeStepRunner implements StepRunner {
+  readonly specs: StepSpec[] = [];
+  constructor(private readonly script: StepScript) {}
+  async run(spec: StepSpec): Promise<StepResult> {
+    this.specs.push(spec);
+    const handler =
+      this.script[spec.name] ?? this.script[spec.name.replace(/-(F?\d+)$/, "")];
+    if (!handler) throw new Error(`unscripted step ${spec.name}`);
+    return handler(spec);
+  }
+  names(prefix: string): string[] {
+    return this.specs.map((s) => s.name).filter((n) => n.startsWith(prefix));
+  }
+}
+
+function usage(): SessionUsage {
+  return {
+    wall_ms: 1_000,
+    tokens_in: 100,
+    tokens_out: 10,
+    tokens_total: 110,
+  };
+}
+
+function ok(spec: StepSpec, output: unknown): StepResult {
+  return {
+    name: spec.name,
+    status: "ok",
+    output,
+    usage: usage(),
+    attempts: 1,
+    stderrTail: "",
+    resultText: "",
+  };
+}
+
+function failed(spec: StepSpec): StepResult {
+  return {
+    name: spec.name,
+    status: "failed",
+    usage: usage(),
+    attempts: 2,
+    stderrTail: "API Error: Connection closed mid-response",
+    resultText: "",
+  };
+}
+
+function parsed(spec: StepSpec, finalText: string): StepResult {
+  try {
+    return ok(spec, spec.parse?.(finalText));
+  } catch {
+    return failed(spec);
+  }
+}
+
+const CLAIMS = {
+  width:
+    "the cached width is scaled by the device pixel ratio twice, so the " +
+    "rendered element ends up at double its intended size on retina screens",
+  exporter:
+    "the exporter writes whatever unit it received into the manifest " +
+    "duration field, so downstream consumers read a broken contract",
+};
+
+function draft(overrides: Partial<DraftFinding> = {}): DraftFinding {
+  return {
+    id: "REL-1",
+    category: 1,
+    path: "src/app.ts",
+    line: 10,
+    symbol: "run",
+    severity: "BLOCKER",
+    evidence_class: "deterministic",
+    causal_disposition: "introduced",
+    claim: CLAIMS.width,
+    proof_refs: ["src/app.ts:10"],
+    hunter: "reliability",
+    hops_used: 0,
+    hop_trail: [],
+    dedupe_key: "src/app.ts:run:1",
+    ...overrides,
+  };
+}
+
+const HUNTER_TOOLS = "Read, Grep, Glob, mcp__codegraph__codegraph_explore";
+
+async function makeAgentsDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), "crysk-finding-check-agents-"));
+  const hunterFile = (name: string) =>
+    [
+      "---",
+      `name: ${name}`,
+      `description: ${name} hunter`,
+      "model: sonnet",
+      `tools: ${HUNTER_TOOLS}`,
+      "---",
+      "",
+      `# ${name}`,
+      "",
+      "{{PRIORS}}",
+      "",
+      "{{GOTCHAS}}",
+      "",
+    ].join("\n");
+  for (const name of [
+    "deep-review-reliability",
+    "deep-review-resilience",
+    "deep-review-parity",
+  ]) {
+    await Bun.write(path.join(dir, `${name}.md`), hunterFile(name));
+  }
+  await Bun.write(
+    path.join(dir, "review-refuter.md"),
+    [
+      "---",
+      "name: review-refuter",
+      "description: detached refuter",
+      "model: sonnet",
+      "tools: Read, Grep, Glob",
+      "---",
+      "",
+      "Refute or corroborate.",
+      "",
+    ].join("\n"),
+  );
+  return dir;
+}
+
+const PATCH = [
+  "diff --git a/src/app.ts b/src/app.ts",
+  "--- a/src/app.ts",
+  "+++ b/src/app.ts",
+  "@@ -1 +1 @@",
+  "-old",
+  "+new",
+  "",
+].join("\n");
+
+const NONCE = "0123456789abcdef0123456789abcdef";
+
+async function makeInput(
+  overrides: Partial<PipelineInput> = {},
+): Promise<PipelineInput> {
+  const runDir = await mkdtemp(path.join(tmpdir(), "crysk-finding-check-run-"));
+  const diffPath = path.join(runDir, "diff.patch");
+  await Bun.write(diffPath, PATCH);
+  const gotchasPath = path.join(runDir, "gotchas.md");
+  await Bun.write(
+    gotchasPath,
+    "G-01: seeded fixture values carry unit contracts.",
+  );
+  return {
+    pr: 1539,
+    baseSha: "06e857b3",
+    headSha: "4609456d",
+    worktree: "/worktrees/dr-1539",
+    diffPath,
+    gotchasPath,
+    agentsDir: await makeAgentsDir(),
+    runDir,
+    outPath: path.join(runDir, "findings.json"),
+    mcpConfigPath: "/runs/mcp.json",
+    hopBudget: 12,
+    parityTriggerPaths: [],
+    suspicionPriors: [],
+    boundaryNonce: NONCE,
+    ...overrides,
+  };
+}
+
+const CHECK_ON = {
+  findingCheck: {
+    promptPath: path.join(
+      import.meta.dir,
+      "..",
+      "..",
+      "prompts",
+      "finding-check.md",
+    ),
+  },
+};
+
+const yes: FindingCheck = {
+  holds: "yes",
+  from_change: true,
+  impact: "P1",
+  reason: "src/app.ts:10 does it",
+};
+
+// Answers every claim the prompt carries; `answers` overrides by claim text.
+function checker(answers: Record<string, Partial<FindingCheck>> = {}) {
+  return (spec: StepSpec): StepResult => {
+    const block = /<claims [0-9a-f]+>\n([\s\S]*?)\n<\/claims/.exec(spec.prompt);
+    const claims = JSON.parse(block?.[1] ?? "[]") as {
+      id: string;
+      claim: string;
+    }[];
+    return parsed(
+      spec,
+      JSON.stringify({
+        verdicts: claims.map((c) => ({
+          id: c.id,
+          ...yes,
+          ...answers[c.claim],
+        })),
+      }),
+    );
+  };
+}
+
+function hunters(findings: DraftFinding[]): StepScript {
+  const empty: HunterDraft = { findings: [] };
+  return {
+    "hunter-reliability": (spec) => ok(spec, { findings }),
+    "hunter-resilience": (spec) => ok(spec, empty),
+  };
+}
+
+const severe = (overrides: Partial<DraftFinding> = {}) =>
+  draft({ evidence_class: "inferential", ...overrides });
+const lesser = (overrides: Partial<DraftFinding> = {}) =>
+  draft({
+    id: "REL-2",
+    line: 40,
+    symbol: "export",
+    severity: "WARNING",
+    claim: CLAIMS.exporter,
+    dedupe_key: "src/app.ts:export:1",
+    ...overrides,
+  });
+
+async function recordOf(runDir: string): Promise<Record<string, unknown>> {
+  const plan = JSON.parse(
+    await Bun.file(path.join(runDir, "pipeline.json")).text(),
+  ) as { finding_check: Record<string, unknown> };
+  return plan.finding_check;
+}
+
+describe("finding check: it stands in for the refuter", () => {
+  test("every finding is checked in one session and no refuter runs", async () => {
+    const input = await makeInput(CHECK_ON);
+    const runner = new FakeStepRunner({
+      ...hunters([severe(), lesser()]),
+      "finding-check": checker(),
+    });
+
+    const { skillOutput, perAgent } = await runPipeline(input, { runner });
+
+    expect(runner.names("refuter-")).toEqual([]);
+    expect(runner.names("finding-check-")).toEqual(["finding-check-1"]);
+    const spec = runner.specs.find((s) => s.name === "finding-check-1");
+    expect(spec?.model).toBe("sonnet");
+    expect(spec?.effort).toBe("medium");
+    expect(spec?.tools).toEqual(["Read", "Grep", "Glob"]);
+    expect(
+      skillOutput.findings.map((f) => [f.severity, f.tier, f.refuter_verdict]),
+    ).toEqual([
+      ["BLOCKER", "blocking", "corroborated"],
+      ["WARNING", "advisory", "not_submitted"],
+    ]);
+    expect(skillOutput.findings.every((f) => f.check?.holds === "yes")).toBe(
+      true,
+    );
+    expect(skillOutput.run_status).toBe("complete");
+    expect(perAgent["finding-check"]?.status).toBe("ok");
+    expect(await recordOf(input.runDir)).toMatchObject({
+      enabled: true,
+      status: "ran",
+      checked: 2,
+      unanswered: 0,
+      model: "sonnet",
+    });
+  });
+
+  test("--model does not move it", async () => {
+    const input = await makeInput({ ...CHECK_ON, model: "opus" });
+    const runner = new FakeStepRunner({
+      ...hunters([severe()]),
+      "finding-check": checker(),
+    });
+    await runPipeline(input, { runner });
+    expect(runner.specs.find((s) => s.name === "finding-check-1")?.model).toBe(
+      "sonnet",
+    );
+  });
+
+  test("more claims than one session holds are split, each asked once", async () => {
+    const many = Array.from({ length: 12 }, (_, i) =>
+      lesser({
+        id: `REL-${i + 1}`,
+        line: 100 * (i + 1),
+        symbol: `fn${i}`,
+        claim: `function ${i} drops its last element`,
+        dedupe_key: `src/app.ts:fn${i}:1`,
+      }),
+    );
+    const input = await makeInput(CHECK_ON);
+    const runner = new FakeStepRunner({
+      ...hunters(many),
+      "finding-check": checker(),
+    });
+    const { skillOutput } = await runPipeline(input, { runner });
+    expect(runner.names("finding-check-")).toHaveLength(2);
+    expect(skillOutput.findings.filter((f) => f.check)).toHaveLength(12);
+  });
+
+  test("off, or on a profile with no measured route, the refuter runs as before", async () => {
+    const refuter = (spec: StepSpec) =>
+      ok(spec, {
+        results: [
+          {
+            finding_id: spec.name.slice("refuter-".length),
+            outcome: "corroborated",
+            proof_refs: [],
+          },
+        ],
+      });
+    for (const [overrides, status] of [
+      [{}, "skipped"],
+      [{ ...CHECK_ON, modelProfile: resolveProfile("openai") }, "refuter"],
+    ] as const) {
+      const input = await makeInput(overrides);
+      const runner = new FakeStepRunner({ ...hunters([severe()]), refuter });
+      const { skillOutput } = await runPipeline(input, { runner });
+      expect(runner.names("refuter-")).toEqual(["refuter-F001"]);
+      expect(runner.names("finding-check-")).toEqual([]);
+      expect(skillOutput.findings[0]?.tier).toBe("blocking");
+      expect("check" in (skillOutput.findings[0] ?? {})).toBe(false);
+      expect((await recordOf(input.runDir)).status).toBe(status);
+    }
+  });
+});
+
+describe("finding check: what an answer does", () => {
+  test("a contradicted severe finding is demoted, a contradicted lesser one leaves", async () => {
+    const input = await makeInput(CHECK_ON);
+    const runner = new FakeStepRunner({
+      ...hunters([severe(), lesser()]),
+      "finding-check": checker({
+        [CLAIMS.width]: { holds: "no" },
+        [CLAIMS.exporter]: { holds: "no" },
+      }),
+    });
+
+    const { skillOutput } = await runPipeline(input, { runner });
+
+    expect(
+      skillOutput.findings.map((f) => [f.claim, f.tier, f.refuter_verdict]),
+    ).toEqual([[CLAIMS.width, "advisory", "inconclusive"]]);
+    expect(skillOutput.debug.refuted.map((f) => f.claim)).toEqual([
+      CLAIMS.exporter,
+    ]);
+    const telemetry: Telemetry = {
+      index_ms: 0,
+      index_mode: "fresh",
+      index_disk_mb: 0,
+      wall_ms: 1,
+      tokens_in: 1,
+      tokens_out: 1,
+      tokens_total: 2,
+    };
+    expect(() =>
+      validateFindingsDocument(
+        mergeRunEnvelope({
+          skillOutput,
+          pr: 1,
+          base_sha: "06e857b3",
+          head_sha: "4609456d",
+          model: "sonnet",
+          iteration: 0,
+          engine: { name: "crysk", version: "0.0.0", revision: "abc" },
+          sessionFailed: false,
+          telemetry,
+        }),
+      ),
+    ).not.toThrow();
+  });
+
+  test("a severe finding on deterministic evidence is checked and keeps blocking", async () => {
+    const input = await makeInput(CHECK_ON);
+    const runner = new FakeStepRunner({
+      ...hunters([draft()]),
+      "finding-check": checker({ [CLAIMS.width]: { holds: "no" } }),
+    });
+    const { skillOutput } = await runPipeline(input, { runner });
+    expect(skillOutput.findings[0]?.tier).toBe("blocking");
+    expect(skillOutput.findings[0]?.check?.holds).toBe("no");
+  });
+});
+
+describe("finding check: when it does not answer", () => {
+  test("a severe finding posts as advisory and the run is partial", async () => {
+    const input = await makeInput(CHECK_ON);
+    const runner = new FakeStepRunner({
+      ...hunters([severe(), lesser()]),
+      "finding-check": failed,
+    });
+
+    const { skillOutput, perAgent } = await runPipeline(input, { runner });
+
+    expect(
+      skillOutput.findings.map((f) => [f.severity, f.tier, f.refuter_verdict]),
+    ).toEqual([
+      ["BLOCKER", "advisory", "not_submitted"],
+      ["WARNING", "advisory", "not_submitted"],
+    ]);
+    expect(skillOutput.run_status).toBe("partial");
+    expect(perAgent["finding-check"]?.status).toBe("failed");
+    expect(await recordOf(input.runDir)).toMatchObject({
+      checked: 0,
+      unanswered: 2,
+    });
+  });
+
+  test("a lost check on lesser findings alone keeps the run complete", async () => {
+    const input = await makeInput(CHECK_ON);
+    const runner = new FakeStepRunner({
+      ...hunters([lesser()]),
+      "finding-check": () => {
+        throw new Error("spawn failed");
+      },
+    });
+    const { skillOutput, perAgent } = await runPipeline(input, { runner });
+    expect(skillOutput.findings).toHaveLength(1);
+    expect(skillOutput.run_status).toBe("complete");
+    expect(perAgent["finding-check"]?.status).toBe("failed");
+  });
+});
+
+describe("finding check: it reads the consolidated list", () => {
+  const plan = (sources: string[], primary: string, claim: string) =>
+    JSON.stringify({ findings: [{ primary, sources, claim }] });
+  const consolidate = {
+    promptPath: path.join(
+      import.meta.dir,
+      "..",
+      "..",
+      "prompts",
+      "consolidate.md",
+    ),
+  };
+
+  // The severe finding has no verdict yet when the plan is applied. Read as
+  // advisory it would lose the lead to the warning it was merged with, and the
+  // blocker would post as one.
+  test("a severe finding merged under a lesser one still leads and is asked once", async () => {
+    const input = await makeInput({ ...CHECK_ON, consolidate });
+    const merged = "the width is scaled twice and exported in the wrong unit";
+    const runner = new FakeStepRunner({
+      ...hunters([severe(), lesser()]),
+      consolidate: (spec) =>
+        parsed(spec, plan(["F002", "F001"], "F002", merged)),
+      "finding-check": checker(),
+    });
+
+    const { skillOutput } = await runPipeline(input, { runner });
+
+    expect(
+      skillOutput.findings.map((f) => [f.id, f.severity, f.tier, f.claim]),
+    ).toEqual([["F001", "BLOCKER", "blocking", merged]]);
+    const asked = runner.specs.find((s) => s.name === "finding-check-1");
+    expect(asked?.prompt).toContain(merged);
+    expect(asked?.prompt).not.toContain(CLAIMS.exporter);
+  });
+});

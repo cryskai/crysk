@@ -46,6 +46,10 @@ export interface ModelProfile {
   readonly roles: Readonly<Partial<Record<ProfileRole, ProfileRoute>>>;
   // Per-hunter overrides, keyed by specialty (`logic`, `security`, ...).
   readonly hunters?: Readonly<Record<string, ProfileRoute>>;
+  // The finding check's route (review/finding-check.ts). Absent: the check was
+  // not measured on the profile's models, so `check_findings` changes nothing
+  // there and the refuter runs. No fallback to another profile's, on purpose.
+  readonly findingCheck?: ProfileRoute;
   // The profile's prompt set (S4): the name of a set under
   // `prompts/profiles/<name>/` that holds only the files that differ from the
   // default set, every other prompt falling back to the default file by file

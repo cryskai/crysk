@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`check_findings`: one check of every finding, in the refuter's place.** Off by default, and only on the `claude` profile. A Sonnet session reads the change and every finding about to post, and answers whether it is true, whether the change caused it and how much it matters. Minor and pre-existing findings are listed in the summary instead of getting a comment. A severe finding is never removed: one the check cannot confirm posts as advisory, with the reason. See [The finding check](docs/configuration.md#the-finding-check).
+
 ### Changed
 
 - **The `openai` profile's general hunter runs on `gpt-6.3-astra` at `medium`.** It ran on `gpt-6.2-sol` at `high`. Astra's list price is four times Sol's per token. The other roles stay as they are. To keep the previous model, set `models` in your person config to `{"hunter.general": [{"model": "opencode:openai/gpt-6.2-sol", "effort": "high"}]}`.

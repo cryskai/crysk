@@ -766,6 +766,101 @@ describe("postInlineFindings — post_min_severity", () => {
     }
   });
 
+  test("a finding the check calls minor is listed in the summary, with no comment", async () => {
+    const check = {
+      holds: "yes",
+      from_change: true,
+      impact: "P3",
+      reason: "nobody would notice",
+    } as const;
+    const findings = [
+      finding({ id: "F001", path: "src/a.ts", line: 10 }),
+      finding({
+        id: "F002",
+        path: "src/a.ts",
+        line: 12,
+        severity: "WARNING",
+        tier: "advisory",
+        claim: "the label is misspelled",
+        check,
+      }),
+      finding({
+        id: "F003",
+        path: "src/a.ts",
+        line: 14,
+        severity: "CRITICAL",
+        tier: "advisory",
+        check,
+      }),
+    ];
+    const { spawnFn, calls } = makeFakeGh([
+      ...emptyCommentScript(),
+      { match: ["pulls/42/reviews"], response: { stdout: "" } },
+    ]);
+    const outcome = await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({ findings }),
+      diffPatch: diffAddingLines("src/a.ts", 20),
+      webUrl: undefined,
+      spawnFn,
+    });
+    expect(outcome.reviewFindingCount).toBe(2);
+    const review = calls.find((c) =>
+      c.argv.join(" ").includes("pulls/42/reviews"),
+    );
+    expect(review?.stdin).not.toContain("line=12 ");
+    expect(review?.stdin).toContain("line=14 ");
+    const bodies = summaryStdins(calls);
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const body of bodies) {
+      expect(body).toContain("1 minor or pre-existing finding<");
+      expect(body).toContain("- `src/a.ts:12` the label is misspelled");
+      expect(body).not.toContain("post_min_severity");
+      expect(parseCiAdmissionBlock(body)?.advisory).toBe(1);
+    }
+  });
+
+  test("below the floor a minor finding is only counted", async () => {
+    const { spawnFn, calls } = makeFakeGh([
+      ...emptyCommentScript(),
+      { match: ["pulls/42/reviews"], response: { stdout: "" } },
+    ]);
+    await postInlineFindings({
+      trust: FIXTURE_MARKER_TRUST,
+      operatorRoot: OPERATOR_ROOT,
+      pr: 42,
+      headSha: HEAD,
+      doc: doc({
+        findings: [
+          finding({
+            id: "F001",
+            path: "src/a.ts",
+            line: 12,
+            severity: "SUGGESTION",
+            tier: "advisory",
+            check: {
+              holds: "yes",
+              from_change: false,
+              impact: "P2",
+              reason: "it was there before",
+            },
+          }),
+        ],
+      }),
+      diffPatch: diffAddingLines("src/a.ts", 20),
+      webUrl: undefined,
+      spawnFn,
+      postMinSeverity: "warning",
+    });
+    for (const body of summaryStdins(calls)) {
+      expect(body).toContain("1 lower-severity finding not posted");
+      expect(body).not.toContain("pre-existing");
+    }
+  });
+
   test("without a floor every finding posts, as before", async () => {
     const findings = [
       finding({ id: "F001", path: "src/a.ts", line: 10 }),

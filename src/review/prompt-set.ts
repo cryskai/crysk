@@ -29,6 +29,7 @@ export const ENGINE_PROMPT_FILES = [
   "consolidate.md",
   "summarizer.md",
   "materiality.md",
+  "finding-check.md",
   "verifier.md",
 ] as const;
 export type EnginePromptFile = (typeof ENGINE_PROMPT_FILES)[number];

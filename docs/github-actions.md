@@ -1044,6 +1044,7 @@ exclusions, see [Exclude files](https://crysk.dev/docs/reviews/exclude-files/)):
 | `ci_advisory_weight` | `1` | Score weight for advisory-tier findings. |
 | `ci_trusted_actors` | `[]` | GitHub logins, besides bots, whose Crysk marker comments (summary, findings) count as the review's. Read from the default branch, never from the pull request's checkout. |
 | `materiality_gate` | `false` | When `true`, an extra judge checks each blocking finding and posts it as advisory if it is not material under normal use. A safety guard keeps findings about security, credentials, isolation or data loss away from the judge, so they are never demoted. One judge call per blocking finding the guard does not protect, on the profile's judge model (Claude Sonnet or Opus on `claude`, OpenAI Terra on `openai`); on any other route findings stay blocking. It is on only when no config layer turns it off: a repo file cannot switch it on over a global `false`. |
+| `check_findings` | `false` | When `true`, one check of every finding replaces the refuter: minor and pre-existing findings go to the summary instead of a comment, and a severe finding the check cannot confirm posts as advisory. Claude profile only. See [The finding check](configuration.md#the-finding-check). |
 | `ci_admission_observe_only` | `false` | When `true`, admission still evaluates and emits a `::notice::` with the would-be decision but **always runs** the review. Use during rollout. A `/crysk stop` still skips: it is a maintainer's decision, not an automatic one. |
 
 #### `ci_review_policy` modes

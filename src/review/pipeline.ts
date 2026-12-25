@@ -25,6 +25,7 @@ import {
   agentStepKey,
   buildResolvedRoutePlan,
   claudeCliModel,
+  FINDING_CHECK_STEP_KEY,
   InvalidModelError,
   isMeasuredJudgeRoute,
   MATERIALITY_JUDGE_MODEL,
@@ -94,6 +95,13 @@ import {
   validateRefuterResult,
   validateSummary,
 } from "#review/drafts";
+import {
+  applyFindingChecks,
+  FINDING_CHECK_BATCH,
+  type FindingCheck,
+  parseFindingChecks,
+  renderFindingCheckPrompt,
+} from "#review/finding-check";
 import {
   type DebugRefutedFinding,
   deriveTier,
@@ -326,6 +334,11 @@ export interface PipelineInput {
   // measured on (sonnet by default, opus through `models.judge`), and neither
   // `--model`, `models.default` nor a frontmatter edit may move it.
   materiality?: { promptPath: string };
+  // Optional engine-owned check of every finding about to post, in the
+  // refuter's place (review/finding-check.ts). ABSENT, or on a profile the
+  // check was not measured on, means the refuter leg runs as before. No `model`
+  // seat, for the judge's reason above: its route is the profile's.
+  findingCheck?: { promptPath: string };
   // The PR title (S9, S10): PrTarget.title in PR mode, the reviewed head's
   // commit subject in local mode. Author-controlled, so every reader gets it
   // wrapped as untrusted data. Two steps read it and no others: the
@@ -495,6 +508,13 @@ export type PipelineProgressEvent =
       kind: "refuter-step-finished";
       findingId: string;
       verdict: string;
+      durationMs: number;
+    }
+  | { kind: "finding-check-started"; findings: number }
+  | {
+      kind: "finding-check-finished";
+      checked: number;
+      unanswered: number;
       durationMs: number;
     }
   | {
@@ -1429,6 +1449,20 @@ interface MaterialityRecord {
   duration_ms: number;
 }
 
+// pipeline.json's `finding_check` key, written on every run for
+// ConsolidationRecord's reason. "refuter" means the check was asked for and the
+// run's profile or route plan has no measured route for it, so the refuter ran.
+interface FindingCheckRecord {
+  enabled: boolean;
+  status: "skipped" | "ran" | "refuter" | "ceiling";
+  // Findings that got a verdict, and findings nobody answered for.
+  checked: number;
+  unanswered: number;
+  model?: string;
+  prompt_sha256?: string;
+  duration_ms: number;
+}
+
 // Mutated as steps complete so the pipeline-ceiling path can assemble
 // whatever exists at the moment the ceiling fires.
 interface RunState {
@@ -1450,6 +1484,13 @@ interface RunState {
   // finish() applies it after the consolidation plan; a finding with no entry
   // (not judged, failed, unsafe) keeps the tier finish() derived.
   materialityVerdicts?: Map<string, MaterialityVerdict>;
+  // Set before any leg on a run where the finding check stands in for the
+  // refuter. The refuter leg and tierFindings both read it, so a severe finding
+  // is never owed to a stage that is not going to run.
+  findingCheckSeat?: FindingCheckSeat;
+  findingCheck?: FindingCheckRecord;
+  // The verdicts that arrived, keyed by finding id.
+  findingChecks: Map<string, FindingCheck>;
   // The findings finish() returns, set just before it writes pipeline.json, so
   // fillRereviewProvenance can record which priors a materiality demotion
   // released. Absent on every road that writes no findings.
@@ -1561,6 +1602,7 @@ export async function runPipeline(
     failedHunters: [],
     drafts: [],
     verdicts: new Map(),
+    findingChecks: new Map(),
     verifyVerdicts: new Map(),
     verificationCapped: 0,
     verificationSpawned: 0,
@@ -1838,6 +1880,9 @@ async function execute(
         ...(input.materiality === undefined
           ? {}
           : { materiality: true as const }),
+        ...(input.findingCheck === undefined
+          ? {}
+          : { findingCheck: true as const }),
       });
     } catch (error) {
       // Spec: legacy Claude-only runs without `models` keep today's direct
@@ -1852,6 +1897,7 @@ async function execute(
   }
 
   state.routePlan = routePlan;
+  state.findingCheckSeat = findingCheckSeat(input, routePlan);
 
   // Pre-confirm admit route plan — explicit caller route plans require the
   // production runtime's shared registry; auto-built plans keep the offline
@@ -2599,7 +2645,12 @@ async function execute(
   // A survivor's own class is its dedupe winner's alone, so eligibility reads
   // the whole folded group (groupEvidenceClass, PR #610 R003): a mixed group
   // is submitted exactly as before lever D.
-  const batch = survivors.filter((s) => groupOwesRefuterCheck(s, deduped));
+  // On a run with the finding check, that stage answers for these findings
+  // after consolidation (Step 6b2) and nothing is submitted here.
+  const batch =
+    state.findingCheckSeat === undefined
+      ? survivors.filter((s) => groupOwesRefuterCheck(s, deduped))
+      : [];
   // A spec with no refuter (allowed: "at most one") skips the leg entirely —
   // configured absence, not failure: every finding stays not_submitted (so
   // inferential BLOCKER/CRITICAL findings can never reach blocking tier) and
@@ -2661,6 +2712,17 @@ async function execute(
     await runConsolidation(input, deps, state, stepsDir, boundaryNonce);
   }
   state.consolidation ??= skippedConsolidation(input);
+
+  // Step 6b2 — the finding check, over the consolidated list: the claims a
+  // person will read are the ones checked, and a merged defect is paid once.
+  if (state.findingCheckSeat !== undefined && !ceilingAborted(deps, state)) {
+    await runFindingCheck(input, deps, state, state.findingCheckSeat, {
+      stepsDir,
+      stepTimeoutMs,
+      nonce: boundaryNonce,
+      change: { patch, ...prIntent },
+    });
+  }
 
   // Step 6c — the materiality gate, over exactly the blocking findings
   // finish() will post (post-refuter, post-consolidation). HERE and never
@@ -3526,6 +3588,195 @@ async function runConsolidation(
   record.duration_ms = Date.now() - startedAt;
 }
 
+interface FindingCheckSeat {
+  promptPath: string;
+  model: string;
+  effort: Effort;
+  route?: ResolvedModelRoute;
+}
+
+// Whether the finding check runs in the refuter's place on this run, and on
+// which route. Undefined keeps the refuter: the check was not asked for, the
+// profile has no measured route for it, or the plan could not carry that route.
+function findingCheckSeat(
+  input: PipelineInput,
+  routePlan: ResolvedRoutePlan | undefined,
+): FindingCheckSeat | undefined {
+  const measured = activeProfile(input).findingCheck;
+  if (input.findingCheck === undefined || measured?.effort === undefined) {
+    return undefined;
+  }
+  const seat = {
+    promptPath: input.findingCheck.promptPath,
+    model: profileModelAlias(measured.model),
+    effort: measured.effort,
+  };
+  if (routePlan === undefined) return seat;
+  const route = routeForStepKey(routePlan, FINDING_CHECK_STEP_KEY);
+  return route === undefined
+    ? undefined
+    : { ...seat, model: route.modelSnapshot, route };
+}
+
+function skippedFindingCheck(
+  input: PipelineInput,
+  state: RunState,
+): FindingCheckRecord {
+  const enabled = input.findingCheck !== undefined;
+  return {
+    enabled,
+    status: !enabled
+      ? "skipped"
+      : state.findingCheckSeat === undefined
+        ? "refuter"
+        : "ceiling",
+    checked: 0,
+    unanswered: 0,
+    duration_ms: 0,
+  };
+}
+
+// The per-agent usage key: one row for the whole fan-out.
+const FINDING_CHECK_AGENT = "finding-check";
+
+// One session per batch of claims, all at once. A batch that dies leaves its
+// findings with no verdict: tierFindings then posts a severe one as advisory,
+// like a dead refuter step, and leaves any other as it was. Only a lost check
+// on a severe finding makes the run partial.
+async function runFindingCheck(
+  input: PipelineInput,
+  deps: PipelineDeps,
+  state: RunState,
+  seat: FindingCheckSeat,
+  options: {
+    stepsDir: string;
+    stepTimeoutMs: number;
+    nonce: string;
+    change: { patch: string; title: string; description: string };
+  },
+): Promise<void> {
+  const startedAt = Date.now();
+  const record: FindingCheckRecord = {
+    enabled: true,
+    status: "ran",
+    checked: 0,
+    unanswered: 0,
+    model: seat.model,
+    duration_ms: 0,
+  };
+  state.findingCheck = record;
+  const { findings } = tierFindings(state, state.survivors ?? []);
+  if (findings.length === 0) return;
+  emit(deps, { kind: "finding-check-started", findings: findings.length });
+
+  const raw = await Bun.file(seat.promptPath).text();
+  const agent = parseAgentSource(raw);
+  record.prompt_sha256 = new Bun.CryptoHasher("sha256")
+    .update(raw)
+    .digest("hex");
+  const systemPromptPath = path.join(
+    options.stepsDir,
+    "finding-check.system.md",
+  );
+  await writeSystemPrompt(systemPromptPath, agent.body);
+
+  const specs: Array<{ ids: string[]; spec: StepSpec; meta: StepMeta }> = [];
+  for (let at = 0; at < findings.length; at += FINDING_CHECK_BATCH) {
+    const batch = findings.slice(at, at + FINDING_CHECK_BATCH);
+    const prompt = renderFindingCheckPrompt(
+      batch,
+      options.change,
+      options.nonce,
+    );
+    // A claim quoting the run's nonce: the batch cannot be asked safely.
+    if (prompt === null) continue;
+    const ids = batch.map((f) => f.id);
+    const name = `finding-check-${specs.length + 1}`;
+    const spec: StepSpec = {
+      name,
+      systemPromptPath,
+      prompt,
+      tools: agent.tools,
+      mcpConfigPath: input.mcpConfigPath,
+      model: seat.model,
+      effort: seat.effort,
+      cwd: input.worktree,
+      outPath: path.join(options.stepsDir, `${name}.result.json`),
+      timeoutMs: options.stepTimeoutMs,
+      maxAttempts: DEFAULT_STEP_MAX_ATTEMPTS,
+      ...(seat.route === undefined ? {} : { route: seat.route }),
+      // Entries, not the Map: the runner writes the output as JSON.
+      parse: (finalText) => [...parseFindingChecks(finalText, ids)],
+      onRetry: (info) => emit(deps, { kind: "step-retry", ...info }),
+    };
+    specs.push({ ids, spec, meta: stepMeta(spec) });
+  }
+  for (const { meta } of specs) state.steps.push(meta);
+  const settled = await Promise.allSettled(
+    specs.map(({ spec }) => deps.runner.run(spec)),
+  );
+  let usage: SessionUsage | undefined;
+  let attempts = 0;
+  for (const [i, entry] of specs.entries()) {
+    const outcome = settled[i];
+    const result = outcome?.status === "fulfilled" ? outcome.value : undefined;
+    if (result === undefined) {
+      recordStepFailure(
+        entry.meta,
+        outcome?.status === "rejected"
+          ? outcome.reason
+          : "finding check step produced no result",
+      );
+      continue;
+    }
+    usage = usage ? sumUsage(usage, result.usage) : result.usage;
+    attempts += result.attempts;
+    recordSettlement(entry.meta, result, input.runDir);
+    state.usageTotal = sumUsage(state.usageTotal, result.usage);
+    accumulateUsageV2(state, result);
+    if (result.status !== "ok") continue;
+    for (const [id, check] of result.output as [string, FindingCheck][]) {
+      state.findingChecks.set(id, check);
+    }
+  }
+  const lost = findings.filter((f) => !state.findingChecks.has(f.id));
+  record.checked = findings.length - lost.length;
+  record.unanswered = lost.length;
+  record.duration_ms = Date.now() - startedAt;
+  const owed = owedCheckIds(state, state.survivors ?? []);
+  if (lost.some((f) => owed.has(f.id))) state.partial = true;
+  state.perAgent[FINDING_CHECK_AGENT] = usage
+    ? {
+        tokens_total: usage.tokens_total,
+        duration_ms: record.duration_ms,
+        tokens_in: usage.tokens_in,
+        tokens_out: usage.tokens_out,
+        attempts,
+        status: lost.length > 0 ? "failed" : "ok",
+        ...(lost.length > 0 ? firstFailureDetail(settled) : {}),
+      }
+    : failedAgentEntry();
+  emit(deps, {
+    kind: "finding-check-finished",
+    checked: record.checked,
+    unanswered: record.unanswered,
+    durationMs: record.duration_ms,
+  });
+}
+
+// The severe findings a second look decides the tier of: the ones the refuter
+// would have been given.
+function owedCheckIds(
+  state: RunState,
+  survivors: readonly DedupedSurvivor[],
+): Set<string> {
+  return new Set(
+    survivors
+      .filter((s) => groupOwesRefuterCheck(s, state.deduped ?? []))
+      .map((s) => s.id),
+  );
+}
+
 // The judge's budgets. A judgment is one short JSON object over a claim and a
 // 51-line window with no tools, so a step that needs more than three minutes
 // is stuck, not thinking. Two attempts, the consolidation pass's count: a
@@ -3894,11 +4145,38 @@ function tierFindings(
   state: RunState,
   survivors: readonly DedupedSurvivor[],
 ): TieredFindings {
+  if (state.findingCheckSeat === undefined) {
+    return consolidatedFindings(state, survivors, new Set());
+  }
+  const owed = owedCheckIds(state, survivors);
+  const tiered = consolidatedFindings(state, survivors, owed);
+  const checked = applyFindingChecks(
+    tiered.findings,
+    state.findingChecks,
+    owed,
+  );
+  return {
+    ...tiered,
+    findings: checked.findings,
+    refuted: [...tiered.refuted, ...checked.refuted],
+  };
+}
+
+// `awaitingCheck` holds the severe findings whose finding check reads the
+// consolidated list and so has not answered yet. They carry the tier a "yes"
+// would give them while the plan is applied: the plan must not fold a finding
+// that may block into one that never can.
+function consolidatedFindings(
+  state: RunState,
+  survivors: readonly DedupedSurvivor[],
+  awaitingCheck: ReadonlySet<string>,
+): TieredFindings {
   const findings: Finding[] = [];
   const refuted: DebugRefutedFinding[] = [];
   for (const survivor of survivors) {
-    const verdict: RefuterVerdict =
-      state.verdicts.get(survivor.id) ?? "not_submitted";
+    const verdict: RefuterVerdict = awaitingCheck.has(survivor.id)
+      ? "corroborated"
+      : (state.verdicts.get(survivor.id) ?? "not_submitted");
     if (verdict === "refuted") {
       // Refuted BLOCKER/CRITICAL inferential findings leave findings[]
       // entirely — debug.refuted[] keeps them visible (tier never assigned).
@@ -4280,6 +4558,7 @@ async function writePipelinePlan(
     // Unconditional, unlike the one above: every road to this write (the
     // gotchas early return included) records whether the gate was asked for.
     materiality: state.materiality ?? skippedMateriality(input, state),
+    finding_check: state.findingCheck ?? skippedFindingCheck(input, state),
     // `--shared-prefix` arm identity, read off the artifact: a run
     // whose hunters all sit in groups of one has no warm-up row to tell it
     // from control. Absent means the control layout, byte for byte.

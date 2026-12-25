@@ -2434,6 +2434,7 @@ describe("assembly", () => {
         ci_trusted_actors: "repo" as const,
         ci_admission_observe_only: "default" as const,
         materiality_gate: "default" as const,
+        check_findings: "default" as const,
       },
       global_present: true,
     };

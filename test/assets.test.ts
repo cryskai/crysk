@@ -36,6 +36,7 @@ describe("resolveEngineAssets", () => {
     for (const packagedPath of [
       assets.consolidatePromptPath,
       assets.materialityPromptPath,
+      assets.findingCheckPromptPath,
       assets.summarizerPromptPath,
       assets.verifierPromptPath,
       ...Object.values(assets.bundledAgentFiles),
@@ -46,6 +47,7 @@ describe("resolveEngineAssets", () => {
     // Consolidate, materiality, summarizer and verifier paths exist
     expect(existsSync(assets.consolidatePromptPath)).toBe(true);
     expect(existsSync(assets.materialityPromptPath)).toBe(true);
+    expect(existsSync(assets.findingCheckPromptPath)).toBe(true);
     expect(existsSync(assets.summarizerPromptPath)).toBe(true);
     expect(existsSync(assets.verifierPromptPath)).toBe(true);
 

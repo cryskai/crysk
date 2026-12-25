@@ -574,6 +574,9 @@ export function renderPrComment(
   // Shown beside the entry, because that id is how the finding is answered (triage reply
   // --finding R###). A finding with no entry shows none.
   rowIdByFindingId?: ReadonlyMap<string, string>,
+  // Findings the finding check keeps out of the inline comments
+  // (isSummaryOnly): left out of `doc` by the caller, listed here.
+  minor: readonly Finding[] = [],
 ): string {
   // Normalize away one trailing slash so `gh repo view` output and a
   // hand-typed URL build the same links.
@@ -632,7 +635,7 @@ export function renderPrComment(
   // old counter line used, so a carried prior still counts.
   const findingsCount = doc.findings.length + liveForHeadline.length;
   out.push(
-    `## ${verdictTitle({ critical, warning, severityUnavailable, findingsCount, partial: doc.run_status === "partial", rereview: delta?.rereview, floor: notPosted?.floor })}`,
+    `## ${verdictTitle({ critical, warning, severityUnavailable, findingsCount, partial: doc.run_status === "partial", rereview: delta?.rereview, floor: notPosted?.floor, minor: minor.length > 0 })}`,
   );
   out.push("");
   out.push(
@@ -764,6 +767,10 @@ export function renderPrComment(
     out.push(notPostedLine(notPosted));
     out.push("");
   }
+  if (minor.length > 0) {
+    out.push(...minorFindingLines(minor));
+    out.push("");
+  }
   out.push(...liveFindingLines(delta?.rereview));
   const lostAgentKeys = agentRows(doc)
     .filter((r) => r.status === "failed" || r.status === "unsettled")
@@ -830,6 +837,8 @@ function verdictTitle(input: {
   // Set when post_min_severity held findings back: a bare ✅ would claim the PR
   // has no issues while the body says some were not posted.
   floor: PostMinSeverity | undefined;
+  // Set when the body lists minor findings, for the same reason.
+  minor: boolean;
 }): string {
   const parts: string[] = [];
   if (input.critical > 0)
@@ -852,6 +861,7 @@ function verdictTitle(input: {
   // when no live row lists them.
   if (input.rereview !== undefined && !rereviewIsClean(input.rereview))
     return `🟡 No new findings · ${liveBits(input.rereview).join(" · ")}`;
+  if (input.minor) return "✅ Only minor or pre-existing findings";
   if (input.floor !== undefined)
     return `✅ No findings at or above ${code(input.floor)} severity`;
   return "✅ No issues found";
@@ -1131,6 +1141,20 @@ function cleanBillLine(
 
 const CLEAN_BILL = "✅ Crysk reviewed this PR and found nothing to report.";
 
+// Collapsed: they are true, and none of them is worth a thread.
+function minorFindingLines(findings: readonly Finding[]): string[] {
+  return [
+    "<details>",
+    `<summary>${plural(findings.length, "minor or pre-existing finding")}</summary>`,
+    "",
+    ...sortBySeverity([...findings]).map(
+      (f) => `- ${code(`${f.path}:${f.line}`)} ${clippedLine(f.claim)}`,
+    ),
+    "",
+    "</details>",
+  ];
+}
+
 function notPostedLine(notPosted: {
   count: number;
   floor: PostMinSeverity;
@@ -1316,7 +1340,9 @@ function findingHeaderLine(finding: Finding): string {
   return (
     `${scanAidEmoji(finding)} ${finding.tier} · ${finding.severity} · ` +
     `${finding.causal_disposition} · ${finding.hunter} · ` +
-    `refuter: ${refuterLabel(finding.refuter_verdict)}`
+    (finding.check === undefined
+      ? `refuter: ${refuterLabel(finding.refuter_verdict)}`
+      : `check: ${finding.check.holds}`)
   );
 }
 
@@ -1371,7 +1397,7 @@ function tierExplanationLines(finding: Finding): string[] {
   if (finding.materiality?.label === "immaterial") {
     return [
       "⚖️ Demoted to advisory — not material under normal use: " +
-        materialityReason(finding.materiality.reason),
+        clippedLine(finding.materiality.reason),
     ];
   }
   // #457: a finding the PR did not cause is advisory whatever the refuter
@@ -1379,6 +1405,12 @@ function tierExplanationLines(finding: Finding): string[] {
   if (isCausallyExempt(finding)) {
     return [
       "⚖️ Advisory — this PR did not introduce it, so it does not block the gate",
+    ];
+  }
+  if (finding.check !== undefined && finding.check.holds !== "yes") {
+    return [
+      "⚖️ Downgraded to advisory — a second read of the code did not " +
+        `confirm it: ${clippedLine(finding.check.reason)}`,
     ];
   }
   // `not_submitted` never reached the refuter, so "the refuter returned" it
@@ -1404,16 +1436,16 @@ function tierExplanationLines(finding: Finding): string[] {
   return lines;
 }
 
-// The judge's reason is model text written about author-controlled input,
+// The judge's and the finding check's reasons are model text written about author-controlled input,
 // and it is posted. One line (a newline would end the list item and could
 // start a forged header line) and capped; oneLine makes it safe to publish.
-const MATERIALITY_REASON_MAX = 280;
+const CLIPPED_LINE_MAX = 280;
 
-function materialityReason(reason: string): string {
+function clippedLine(reason: string): string {
   const flat = oneLine(reason);
-  return flat.length <= MATERIALITY_REASON_MAX
+  return flat.length <= CLIPPED_LINE_MAX
     ? flat
-    : `${flat.slice(0, MATERIALITY_REASON_MAX - 1).trimEnd()}…`;
+    : `${flat.slice(0, CLIPPED_LINE_MAX - 1).trimEnd()}…`;
 }
 
 // No "Prompt to fix with AI" block: it repeated the claim word for word inside

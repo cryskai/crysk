@@ -2418,6 +2418,9 @@ export const CONFIG_DIRECTION: Record<keyof LocalConfig, ConfigDirection> = {
   // committed file may turn it off but never on against the operator's global
   // ceiling.
   materiality_gate: "capped",
+  // `capped` for the same reason: it adds a model step to every review that
+  // finds something.
+  check_findings: "capped",
   post: "capped",
   // `person`: a global floor applies to every repo, and a repo file overrides
   // it either way. It changes only what a PR shows, never what a review costs,
@@ -2469,6 +2472,9 @@ export interface LocalConfig {
   // Opt-in judge that demotes immaterial blocking findings to advisory
   // (review/materiality-gate.ts). Absent means off.
   materiality_gate?: boolean;
+  // Opt-in check of every finding about to post, in the refuter's place
+  // (review/finding-check.ts). Absent means off.
+  check_findings?: boolean;
   post?: boolean;
   // The lowest finding a PR review posts (pr/post-floor.ts). Absent posts all.
   post_min_severity?: PostMinSeverity;
@@ -2774,6 +2780,11 @@ function parseConfigLayer(
     "materiality_gate",
     file,
   );
+  const checkFindings = parseOptionalBoolean(
+    config.check_findings,
+    "check_findings",
+    file,
+  );
   const post = parseOptionalBoolean(config.post, "post", file);
   const postMinSeverity = parsePostMinSeverity(config.post_min_severity, file);
   const ciReviewPolicy = parseCiReviewPolicyMode(config.ci_review_policy, file);
@@ -2846,6 +2857,7 @@ function parseConfigLayer(
     ...(materialityGate === undefined
       ? {}
       : { materiality_gate: materialityGate }),
+    ...(checkFindings === undefined ? {} : { check_findings: checkFindings }),
     ...(post === undefined ? {} : { post }),
     ...(postMinSeverity === undefined
       ? {}
@@ -3121,6 +3133,12 @@ export function resolveMaterialityGate(
   return config.materiality_gate ?? false;
 }
 
+export function resolveFindingCheck(
+  config: Pick<ConfigLayer, "check_findings">,
+): boolean {
+  return config.check_findings ?? false;
+}
+
 export function resolvePost(
   options: Pick<CliOptions, "post">,
   config: Pick<ConfigLayer, "post">,
@@ -3273,6 +3291,12 @@ export function mergeConfig(
     (layer) => layer.materiality_gate,
     (a, b) => a && b,
   );
+  const checkFindings = foldKey(
+    layers,
+    CONFIG_DIRECTION.check_findings,
+    (layer) => layer.check_findings,
+    (a, b) => a && b,
+  );
   const post = foldKey(
     layers,
     CONFIG_DIRECTION.post,
@@ -3381,6 +3405,9 @@ export function mergeConfig(
     ...(materialityGate.value === undefined
       ? {}
       : { materiality_gate: materialityGate.value }),
+    ...(checkFindings.value === undefined
+      ? {}
+      : { check_findings: checkFindings.value }),
     ...(post.value === undefined ? {} : { post: post.value }),
     ...(postMinSeverity.value === undefined
       ? {}
@@ -3425,6 +3452,7 @@ export function mergeConfig(
     max_changed_lines: maxLines.source,
     max_changed_files: maxFiles.source,
     materiality_gate: materialityGate.source,
+    check_findings: checkFindings.source,
     post: post.source,
     post_min_severity: postMinSeverity.source,
     ci_review_policy: ciReviewPolicy.source,

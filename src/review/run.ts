@@ -551,6 +551,7 @@ export async function resolvePipelineRoute(params: {
   summarizerEnabled?: boolean;
   consolidateEnabled?: boolean;
   materialityEnabled?: boolean;
+  findingCheckEnabled?: boolean;
   // S5: the run's Claude credential, chosen once at run start. Required (undefined
   // spelled out) so tsc keeps every caller handing it over: dropping it would compile
   // and silently admit on the process env. A dry run passes undefined: it
@@ -576,6 +577,7 @@ export async function resolvePipelineRoute(params: {
         summarizerEnabled: params.summarizerEnabled,
         consolidateEnabled: params.consolidateEnabled,
         materialityEnabled: params.materialityEnabled,
+        findingCheckEnabled: params.findingCheckEnabled,
       }),
   });
 }

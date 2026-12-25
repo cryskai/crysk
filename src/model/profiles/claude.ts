@@ -30,6 +30,12 @@ export const CLAUDE_PROFILE: ModelProfile = Object.freeze({
   hunters: Object.freeze({
     general: Object.freeze({ model: "claude:opus-latest", effort: "high" }),
   }),
+  // Measured on 2026-12-25 (lab bench/METRICS.md): sonnet at medium kept every
+  // severe finding high did, for less.
+  findingCheck: Object.freeze({
+    model: "claude:sonnet-latest",
+    effort: "medium",
+  }),
   // The judge was measured on Claude sonnet and opus through the Claude Code
   // CLI (same bundled prompt, same bar; both passed, lab bench/METRICS.md
   // 2026-11-01); sonnet was chosen because it costs half for a difference
