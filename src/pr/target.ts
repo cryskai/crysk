@@ -44,6 +44,7 @@ import {
   type CliOptions,
   isCiEnvironment,
   type NumstatFile,
+  resolveFindingCheck,
   resolveMaterialityGate,
 } from "#review/preflight";
 import type { ParsedAgent, PromptSetIdentity } from "#review/prompt-set";
@@ -239,6 +240,7 @@ export async function resolvePrPromptSetAndBudget(params: {
     // a re-review later skips: counting a judge that may not run is the
     // conservative side.
     materialityEnabled: resolveMaterialityGate(params.config),
+    findingCheckEnabled: resolveFindingCheck(params.config),
   });
   const claudeEnv = params.claudeRun?.env ?? process.env;
   const authFilePresent = existsSync(resolveOpenCodeAuthPath());

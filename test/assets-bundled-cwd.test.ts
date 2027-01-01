@@ -24,6 +24,8 @@ describe("bundled engine assets", () => {
           "  assets.consolidatePromptPath,",
           "  assets.summarizerPromptPath,",
           "  assets.materialityPromptPath,",
+          "  assets.findingCheckPromptPath,",
+          "  assets.wholeChangePromptPath,",
           "  assets.verifierPromptPath,",
           "  ...Object.values(assets.bundledAgentFiles),",
           "];",

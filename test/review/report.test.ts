@@ -27,6 +27,7 @@ import {
   renderIssueFindingComment,
   renderPrComment,
   renderReport,
+  renderRereviewClosedComment,
   rereviewDeltaFromProvenance,
   scanAidEmoji,
   severityEmoji,
@@ -2260,6 +2261,29 @@ describe("finding header refuter verdict", () => {
     );
   });
 
+  test("a checked finding names the check's answer, and says why it lost the blocking tier", () => {
+    const body = renderInlineComment(
+      finding({
+        id: "F001",
+        severity: "CRITICAL",
+        tier: "advisory",
+        refuter_verdict: "inconclusive",
+        check: {
+          holds: "unsure",
+          from_change: true,
+          impact: "P1",
+          reason: "it depends on the SDK,\nwhich is not in the repository",
+        },
+      }),
+      HEAD,
+    );
+    expect(headerLineOf(body).endsWith(" · check: unsure")).toBe(true);
+    expect(body).toContain(
+      "did not confirm it: it depends on the SDK, which is not in the repository",
+    );
+    expect(body).not.toContain("refuter");
+  });
+
   test("the badge parser still reads the new header", () => {
     const body = renderInlineComment(
       finding({
@@ -2899,6 +2923,78 @@ describe("renderPrComment — a compact Outside Diff entry keeps its tier", () =
     );
     expect(outsideDiffBlockingCount(body)).toBe(1);
     expect(outsideDiffBlockingPaths(body)).toEqual(["src/never-a.ts"]);
+  });
+});
+
+test("a review with only minor findings does not claim it found none", () => {
+  const minor = finding({ id: "F001", path: "src/a.ts", line: 3 });
+  const body = renderPrComment(
+    doc({ findings: [] }),
+    undefined,
+    undefined,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    [minor],
+  );
+  expect(body).toContain("## ✅ Only minor or pre-existing findings");
+  expect(body).toContain("- `src/a.ts:3` ");
+  expect(body).not.toContain("No issues found");
+});
+
+test("a partial review with only minor findings does not say nothing was reported", () => {
+  const body = renderPrComment(
+    doc({ findings: [], run_status: "partial" }),
+    undefined,
+    undefined,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    [finding({ id: "F001", path: "src/a.ts", line: 3 })],
+  );
+  expect(body).toContain("only findings that get no comment, noted below");
+  expect(body).not.toContain("reported nothing");
+  const floored = renderPrComment(
+    doc({ findings: [], run_status: "partial" }),
+    undefined,
+    undefined,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { count: 2, floor: "blocking" },
+  );
+  expect(floored).not.toContain("reported nothing");
+});
+
+describe("renderRereviewClosedComment", () => {
+  const closing = (minorFindings: number, totalFindings = 0, belowFloor = 0) =>
+    renderRereviewClosedComment({
+      headSha: "4609456d00",
+      delta: { previousHeadSha: undefined } as never,
+      newPosted: 0,
+      totalFindings,
+      minorFindings,
+      belowFloor,
+      runStatus: "complete",
+      summaryUrl: undefined,
+    });
+  test("points at the minor findings instead of saying there were none", () => {
+    expect(closing(2)).toContain("lists 2 minor or pre-existing findings");
+    expect(closing(2)).not.toContain("No findings in this pass");
+    expect(closing(0)).toContain("No findings in this pass.");
+    expect(closing(2, 1)).toContain("already on the PR were kept");
+    expect(closing(0, 0, 1)).toContain("1 finding below `post_min_severity`");
+    expect(closing(0, 0, 1)).not.toContain("No findings in this pass");
   });
 });
 

@@ -31,6 +31,7 @@ import {
   type CliOptions,
   createRunDir,
   emptyDiffMessage,
+  resolveFindingCheck,
   resolveMaterialityGate,
   resolveMaxConcurrentSteps,
   resolveSharedPrefix,
@@ -38,6 +39,7 @@ import {
 import {
   isBundledAgentsDir,
   pipelineConsolidateInput,
+  pipelineFindingCheckInput,
   pipelineMaterialityInput,
   pipelineSummarizerInput,
 } from "#review/route-preflight";
@@ -262,6 +264,7 @@ export async function review(options: CliOptions): Promise<number> {
     profile,
     summary,
     materialityEnabled: resolveMaterialityGate(config),
+    findingCheckEnabled: resolveFindingCheck(config),
     claudeRun: options.dryRun ? undefined : claudeRun,
   });
   const routePlan = productionRoute?.routePlan;
@@ -444,6 +447,7 @@ export async function review(options: CliOptions): Promise<number> {
         ...pipelineSummarizerInput(summary, { profile }),
         ...pipelineConsolidateInput({ profile }),
         ...pipelineMaterialityInput(config, { profile }),
+        ...pipelineFindingCheckInput(config, { profile }),
         ...(prTitle === undefined ? {} : { prTitle }),
         ...(resolveSharedPrefix(options) ? { sharedPrefix: true } : {}),
         ...pipelineConfigInput(loaded),

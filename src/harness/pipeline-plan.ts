@@ -34,6 +34,7 @@ export type PipelinePlanInput = Pick<
   | "summarizer"
   | "consolidate"
   | "materiality"
+  | "findingCheck"
 >;
 
 async function rootFrontmatter(
@@ -88,6 +89,9 @@ export async function buildPipelineHarnessPlan(
     ...(summarizer === undefined ? {} : { summarizer }),
     ...(consolidate === undefined ? {} : { consolidate }),
     ...(input.materiality === undefined ? {} : { materiality: true as const }),
+    ...(input.findingCheck === undefined
+      ? {}
+      : { findingCheck: true as const }),
   });
 }
 

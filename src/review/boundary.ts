@@ -24,6 +24,7 @@ export type BoundaryTag =
   | "patch"
   | "finding"
   | "findings"
+  | "claims"
   | "gotchas"
   | "priors"
   | "previous_finding"

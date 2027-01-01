@@ -177,7 +177,8 @@ it runs on, in the order to try them:
 With no `models` at all, each step runs its [profile](#profiles)'s model. Under `claude`, the default, that is the model its prompt declares, as `claude:<alias>-latest`: the
 general hunter declares `opus`, the consolidation pass `sonnet`, the refuter `opus`, the summarizer
 `haiku`. A `hunter.<key>` that no hunter of the review declares fails when the plan is built, so a typo never
-goes unnoticed (the roles of removed hunters, above, are the exception).
+goes unnoticed. The exceptions are the roles of removed hunters, above, and `hunter.whole-change` in a review that does
+not run [the second hunter](#the-second-hunter): each is ignored with one warning.
 
 **Which model a step runs on**, highest first: `--model` (one model for every step but the judge, no
 fallbacks); `models[role]`; `models.default`; the prompt's own model.
@@ -222,6 +223,69 @@ model in its list is dropped with a warning, and when none is left the judge sta
 blocking). It takes model names only, never an effort, and neither `--model` nor `models.default` ever moves
 it. Without `models.judge` it runs on the profile's judge: `claude:sonnet-latest` on `claude`,
 `opencode:openai/gpt-6.1-terra` on `openai`. It has no fallback: it keeps the first model of its list.
+
+### The finding check
+
+`"check_findings": true` replaces the refuter with one check of every finding about to post, severe or not. It is off
+by default. The model gets the change and the claims, ten per session, and never a finding's severity. For each claim it
+answers whether it is true, whether this change caused it and how much it matters:
+
+- A severe finding is never removed. If the check cannot confirm it, it posts as advisory and its comment says why. One
+  that rests on `deterministic` evidence keeps blocking, as it does with the refuter.
+- A minor finding, or one that was there before the change, gets no comment of its own: the summary lists it.
+- Any other finding the code contradicts is left out, and stays in `debug.refuted` in `findings.json`.
+- If the check fails, a severe finding that needed it posts as advisory and the review is marked partial.
+
+It runs on `claude:sonnet-latest` at `medium`, the route it was measured on, and neither `--model` nor `models` moves
+it. It was not measured on `openai`, so there, and in a review with no step on Claude, the key changes nothing and the
+refuter runs. Re-review checks of earlier findings and `/crysk recheck` still use the refuter's model. The key follows
+the rule of `materiality_gate`: a repo file cannot switch it on over a global `false`.
+
+### Library source for the check
+
+`"check_libraries": true` lets the finding check read the libraries a claim depends on. It needs `check_findings` and
+does nothing without it. It is off by default.
+
+- The reviewed checkout has no dependencies installed, so without this key the check answers that it cannot tell, and a
+  severe finding about a library posts as advisory.
+- With it, the check names the library and version it has to read, Crysk downloads that published source, and only the
+  claims in doubt are asked again. A review with no such doubt costs nothing more.
+- Sources are npm, PyPI (source archives), Go modules and GitHub repositories at a tag or commit, eight per review at
+  most. Nothing in them is installed or run, and they are deleted when the check ends. If one cannot be downloaded, the
+  first answer stands.
+- **The names of those libraries are sent to the public registries**, `registry.npmjs.org`, `pypi.org` with
+  its download host `files.pythonhosted.org`, `proxy.golang.org` and `codeload.github.com`. Leave this off if your project's private package names must not leave
+  your network.
+- `pipeline.json` records under `finding_check.libraries` how many claims were in doubt, how many were settled and what
+  was read.
+
+### The second hunter
+
+`"second_hunter": true` runs two hunters on every review, each on its own model and with its own instructions: the
+general one reads the change hunk by hunk, and the second asks whether the change holds together and with the rest of
+the project. It is off by default.
+
+- On `claude` the second hunter runs `claude:sonnet-latest` at `high`; `models["hunter.whole-change"]` moves it. It was
+  not measured on `openai`, so there the key changes nothing.
+- Neither hunter is split: a large change is read whole by both. Without this key it is split into groups of files.
+- Both share the rest of the review, so a defect they both report gets one comment.
+- It works with a custom `agents_dir`, which does not need a file for it.
+- The key follows the rule of `materiality_gate`: a repo file cannot switch it on over a global `false`.
+
+### Suspicions
+
+`"check_suspicions": true` also asks each hunter for what it suspected and could not settle, up to ten per session, and
+sends those doubts through the finding check. It needs `check_findings` and does nothing without it. It is off by default.
+
+- Only a suspicion the check confirms, that this change caused and that matters is posted. It is always advisory, whatever
+  its severity.
+- When a suspicion depends on a library, the hunter names it and Crysk downloads that version's published source for the
+  check to read: npm, PyPI (source archives), Go modules and GitHub, eight per review at most. Nothing in it is installed or run,
+  and it is deleted when the check ends. A library that cannot be downloaded is skipped.
+- **The names of those libraries are sent to the public registries**, `registry.npmjs.org`, `pypi.org` with
+  its download host `files.pythonhosted.org`, `proxy.golang.org` and `codeload.github.com`. Leave this off if your project's private package names must not leave your network.
+- `pipeline.json` records under `finding_check.suspicions` how many were asked, how many were confirmed, how many of
+  those repeated another hunter's comment and were left out, and which libraries were read.
 
 ### What changed from `routing`
 

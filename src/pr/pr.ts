@@ -55,6 +55,7 @@ import {
   renderStateBlock,
   stateBlockBudget,
 } from "#rereview/state";
+import { isSummaryOnly } from "#review/finding-check";
 import type { Finding, FindingsDocument } from "#review/findings";
 import {
   type PrCommentDelta,
@@ -3256,7 +3257,9 @@ export async function resolveInlinePostPlan(input: {
     headSha: input.headSha,
     hiddenIds: new Set(
       input.doc.findings
-        .filter((f) => isBelowPostFloor(f, input.postMinSeverity))
+        .filter(
+          (f) => isBelowPostFloor(f, input.postMinSeverity) || isSummaryOnly(f),
+        )
         .map((f) => f.id),
     ),
   });
@@ -3621,10 +3624,16 @@ export async function postInlineFindings(input: {
     )
       ? "outside"
       : "inline";
+  // Below the floor wins: `post_min_severity` promises a count and no more.
+  const hidden = doc.findings.filter((f) => hiddenIds.has(f.id));
+  const minor = hidden.filter(
+    (f) => !isBelowPostFloor(f, input.postMinSeverity),
+  );
+  const belowFloor = hidden.length - minor.length;
   const notPosted =
-    hiddenIds.size === 0 || input.postMinSeverity === undefined
+    belowFloor === 0 || input.postMinSeverity === undefined
       ? undefined
-      : { count: hiddenIds.size, floor: input.postMinSeverity };
+      : { count: belowFloor, floor: input.postMinSeverity };
   const freshFindings: FreshStateFinding[] = postedDoc.findings.map((f) => ({
     path: f.path,
     line: lineById.get(f.id) ?? f.line,
@@ -3651,6 +3660,7 @@ export async function postInlineFindings(input: {
     new Map(
       plannedOutsideDiff.map((finding) => [finding.id, ROW_ID_PLACEHOLDER]),
     ),
+    minor,
   );
   // WHY one merge function for both writes: the S1 re-merge reruns it with a
   // PATCH-sized budget and the SAME inputs, so the kept ids and hw cannot
@@ -3735,6 +3745,7 @@ export async function postInlineFindings(input: {
       compactFrom,
       notPosted,
       rowIdByFindingId,
+      minor,
     );
     // WHY the admission block is written on BOTH paths: its `reviews` is the
     // only count a summary keeps when the count is 0. renderStateBlock omits 0
@@ -4179,6 +4190,8 @@ export async function postInlineFindings(input: {
           delta: overlayDelta(delta),
           newPosted: reachedIds.size,
           totalFindings: postedDoc.findings.length,
+          minorFindings: minor.length,
+          belowFloor,
           runStatus: doc.run_status,
           summaryUrl:
             webUrl === undefined

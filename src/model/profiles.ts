@@ -46,6 +46,14 @@ export interface ModelProfile {
   readonly roles: Readonly<Partial<Record<ProfileRole, ProfileRoute>>>;
   // Per-hunter overrides, keyed by specialty (`logic`, `security`, ...).
   readonly hunters?: Readonly<Record<string, ProfileRoute>>;
+  // The finding check's route (review/finding-check.ts). Absent: the check was
+  // not measured on the profile's models, so `check_findings` changes nothing
+  // there and the refuter runs. No fallback to another profile's, on purpose.
+  readonly findingCheck?: ProfileRoute;
+  // The second hunter's route (`second_hunter`). Absent: no second hunter was
+  // measured beside the profile's general one, so the key changes nothing. No
+  // fallback to another profile's, on purpose.
+  readonly secondHunter?: ProfileRoute;
   // The profile's prompt set (S4): the name of a set under
   // `prompts/profiles/<name>/` that holds only the files that differ from the
   // default set, every other prompt falling back to the default file by file
@@ -106,6 +114,30 @@ export const FALLBACK_PROFILE: ModelProfile = modelProfile(FALLBACK_PROFILE_ID);
 // already refused an unknown id, so one here is a programming error.
 export function resolveProfile(id: string | undefined): ModelProfile {
   return id === undefined ? FALLBACK_PROFILE : modelProfile(id);
+}
+
+// The second hunter's spec key, and so its `models` role (`hunter.whole-change`).
+export const SECOND_HUNTER_KEY = "whole-change";
+
+// The profile of a run with the second hunter on: its route joins the named
+// hunters, which is also how the run's spec learns to add it (localReviewSpec).
+// A profile with no measured second hunter comes back as it was.
+export function withSecondHunter(profile: ModelProfile): ModelProfile {
+  return profile.secondHunter === undefined
+    ? profile
+    : {
+        ...profile,
+        hunters: {
+          ...profile.hunters,
+          [SECOND_HUNTER_KEY]: profile.secondHunter,
+        },
+      };
+}
+
+export function hasSecondHunter(
+  profile: Pick<ModelProfile, "hunters">,
+): boolean {
+  return profile.hunters?.[SECOND_HUNTER_KEY] !== undefined;
 }
 
 // What the `profile` key accepts, for the config parser and `crysk config`.

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`check_findings`: one check of every finding, in the refuter's place.** Off by default, and only on the `claude` profile. A Sonnet session reads the change and every finding about to post, and answers whether it is true, whether the change caused it and how much it matters. Minor and pre-existing findings are listed in the summary instead of getting a comment. A severe finding is never removed: one the check cannot confirm posts as advisory, with the reason. See [The finding check](docs/configuration.md#the-finding-check).
+- **`check_suspicions`: what the hunter suspected and could not settle is checked too.** Off by default, and it needs `check_findings`. The check reads the published source of the libraries a suspicion names, downloaded at the pinned version and never run. Only confirmed suspicions are posted, always as advisory. Library names are sent to the public registries. See [Suspicions](docs/configuration.md#suspicions).
+- **`check_libraries`: the finding check reads the libraries it has to know.** Off by default, and it needs `check_findings`. When a claim depends on what a dependency does, the check names it, Crysk downloads its published source at the pinned version and asks again about that claim only. Nothing is installed or run. Library names are sent to the public registries and GitHub. See [Library source for the check](docs/configuration.md#library-source-for-the-check).
+- **`second_hunter`: two hunters on different models.** Off by default, and only on the `claude` profile. A Sonnet hunter with its own instructions reads the change as a whole beside the general Opus one, and large changes are no longer split between sessions. See [The second hunter](docs/configuration.md#the-second-hunter).
+
 ### Changed
 
 - **The `openai` profile's general hunter runs on `gpt-6.3-astra` at `medium`.** It ran on `gpt-6.2-sol` at `high`. Astra's list price is four times Sol's per token. The other roles stay as they are. To keep the previous model, set `models` in your person config to `{"hunter.general": [{"model": "opencode:openai/gpt-6.2-sol", "effort": "high"}]}`.
