@@ -1021,17 +1021,50 @@ export function mergeStateFindings(input: MergeStateInput): MergedState {
     freshIds[s] = id;
   }
 
-  const capped = capLiveFindings(rows, "", input.headSha, input.stateBudget, {
-    reviews: input.reviews,
-    hw,
-    protectedIds: touched,
-  });
+  const size = { reviews: input.reviews, hw, protectedIds: touched };
+  // WHY shorter claims before dropping rows: a shortened row is still a finding the next review knows,
+  // and a dropped one is not. Rows with a comment go first, because the comment keeps the full text.
+  let sized = rows;
+  for (const which of ["inline", "all"] as const) {
+    if (fits("", input.headSha, sized, input.stateBudget, size)) break;
+    sized = shortenAdvisoryClaims(rows, which);
+  }
+  const capped = capLiveFindings(
+    sized,
+    "",
+    input.headSha,
+    input.stateBudget,
+    size,
+  );
   return {
     rows: capped.kept,
     hw,
     dropped: capped.droppedUnconfirmed + capped.droppedCarried,
     freshIds,
   };
+}
+
+const SHORT_CLAIM_MAX = 160;
+
+// The same rows with a shorter claim on the advisory ones, for a summary that is over GitHub's limit.
+// The row keeps its id, its locations and `c`, the fingerprint of the full claim, so it still binds
+// to its finding. "inline" shortens only the rows whose comment carries the full text; "all" also
+// shortens the ones that have no comment.
+// WHY never a blocking row: isReleasable reads its claim to keep a safety finding blocking, and the
+// word that makes it one may sit in the part that is cut.
+// WHY redaction comes first: half a secret no longer looks like one, so the block would show it.
+export function shortenAdvisoryClaims(
+  rows: readonly LiveFinding[],
+  which: "inline" | "all",
+): LiveFinding[] {
+  return rows.map((row) => {
+    if (row.tier !== "advisory") return row;
+    if (which === "inline" && row.channel !== "inline") return row;
+    const claim = redactSecrets(row.claim);
+    return claim.length <= SHORT_CLAIM_MAX
+      ? row
+      : { ...row, claim: `${claim.slice(0, SHORT_CLAIM_MAX - 1)}…` };
+  });
 }
 
 // One visible line, placed next to the state block, saying the size cap dropped

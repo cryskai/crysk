@@ -45,6 +45,7 @@ import {
   type AgentsDirResolution,
   type CliOptions,
   type ConfigLayer,
+  resolveFindingCheck,
   resolveMaterialityGate,
   type SummarySettings,
 } from "./preflight";
@@ -92,8 +93,12 @@ export function enginePromptPath(
       return assets.summarizerPromptPath;
     case "materiality.md":
       return assets.materialityPromptPath;
+    case "finding-check.md":
+      return assets.findingCheckPromptPath;
     case "verifier.md":
       return assets.verifierPromptPath;
+    case "whole-change.md":
+      return assets.wholeChangePromptPath;
   }
 }
 
@@ -167,6 +172,38 @@ export function pipelineMaterialityInput(
     : {};
 }
 
+// The finding check (review/finding-check.ts), OFF by default and config-only
+// like the gate above (`check_findings`).
+export function pipelineFindingCheckInput(
+  config: Pick<
+    ConfigLayer,
+    "check_findings" | "check_suspicions" | "check_libraries"
+  >,
+  prompts: RunPromptOptions,
+):
+  | {
+      findingCheck: {
+        promptPath: string;
+        suspicions?: true;
+        libraries?: true;
+      };
+    }
+  | Record<string, never> {
+  return resolveFindingCheck(config)
+    ? {
+        findingCheck: {
+          promptPath: enginePromptPath("finding-check.md", prompts),
+          ...(config.check_suspicions === true
+            ? { suspicions: true as const }
+            : {}),
+          ...(config.check_libraries === true
+            ? { libraries: true as const }
+            : {}),
+        },
+      }
+    : {};
+}
+
 // Whether a run's agents are the engine's bundled prompt set, the one input
 // that decides whether their routing comes from the model profile or from
 // their frontmatter (model-profiles S3). The resolution's SOURCE, not its
@@ -197,6 +234,8 @@ export async function buildCliRoutePlan(params: {
   // Defaults OFF, unlike consolidation: the gate is opt-in, and a judge key in
   // the plan changes its fingerprint, so absent must mean today's plan.
   materialityEnabled?: boolean;
+  // Defaults OFF, for the gate's reason.
+  findingCheckEnabled?: boolean;
   // The active model profile (openai-profile S3): the config's `profile`,
   // resolved once (resolveProfile). Required so the compiler finds every
   // caller: a missed one would silently plan the fallback profile.
@@ -220,6 +259,9 @@ export async function buildCliRoutePlan(params: {
     ...(consolidateEnabled ? { consolidate: { bundled: true } } : {}),
     ...(params.materialityEnabled === true
       ? { materiality: true as const }
+      : {}),
+    ...(params.findingCheckEnabled === true
+      ? { findingCheck: true as const }
       : {}),
   });
 }

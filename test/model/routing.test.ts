@@ -3,11 +3,13 @@
 // the consolidate and judge steps, and spec validation. The role rules
 // themselves are in role-routing.test.ts.
 import { describe, expect, test } from "bun:test";
+import { resolveProfile } from "#model/profiles";
 import {
   buildResolvedRoutePlan,
   claudeCliModel,
   computeRouteFingerprint,
   createResolvedRoutePlan,
+  FINDING_CHECK_STEP_KEY,
   freezeRoutePlan,
   isMeasuredJudgeRoute,
   judgeModelChoice,
@@ -215,6 +217,47 @@ describe("buildResolvedRoutePlan: the consolidate step", () => {
     const consolidate = step(plan, "consolidate")?.route;
     expect(consolidate?.backend).toBe("opencode");
     expect(consolidate?.modelSnapshot).toBe("claude-sonnet-5-5");
+  });
+});
+
+describe("buildResolvedRoutePlan: the finding check step", () => {
+  const agents = [{ key: "general", role: "hunter", model: "opus" }];
+  const step = (plan: ResolvedRoutePlan) =>
+    plan.steps.find((s) => s.stepKey === FINDING_CHECK_STEP_KEY);
+
+  test("runs the measured route, whatever --model and models say", () => {
+    const plan = buildResolvedRoutePlan({
+      agents,
+      cliModel: "opus",
+      models: { default: ["claude:opus-latest"] },
+      findingCheck: true,
+    });
+    expect(step(plan)?.logicalIdentity).toBe("claude:sonnet-latest");
+    expect(step(plan)?.effort).toBe("medium");
+  });
+
+  test("off: the plan's fingerprint is today's", () => {
+    const today = buildResolvedRoutePlan({ agents });
+    expect(step(today)).toBeUndefined();
+    expect(
+      buildResolvedRoutePlan({ agents, findingCheck: true }).routeFingerprint,
+    ).not.toBe(today.routeFingerprint);
+  });
+
+  test("a profile it was not measured on, or a plan with no Claude step, has no check", () => {
+    const openai = buildResolvedRoutePlan({
+      agents: [{ key: "general", role: "hunter" }],
+      profile: resolveProfile("openai"),
+      bundledAgents: true,
+      findingCheck: true,
+    });
+    expect(step(openai)).toBeUndefined();
+    const moved = buildResolvedRoutePlan({
+      agents: [{ key: "general", role: "hunter" }],
+      models: { default: ["opencode:openai/gpt-6.2-sol"] },
+      findingCheck: true,
+    });
+    expect(step(moved)).toBeUndefined();
   });
 });
 

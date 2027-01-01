@@ -212,6 +212,8 @@ export function applyProgressEvent(
       }
       return;
     }
+    case "finding-check-started":
+    case "finding-check-finished":
     case "verify-started":
     case "verify-step-finished":
       return;

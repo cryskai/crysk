@@ -11,6 +11,7 @@ import {
   buildCliRoutePlan,
   claudeAuthorityRequired,
   isBundledAgentsDir,
+  pipelineFindingCheckInput,
   pipelineMaterialityInput,
 } from "#review/route-preflight";
 import { defaultReviewSpec } from "#review/spec";
@@ -33,6 +34,26 @@ describe("pipelineMaterialityInput (odd/tasks/materiality-gate.md S2)", () => {
       materiality: { promptPath: resolveEngineAssets().materialityPromptPath },
     });
   });
+});
+
+test("pipelineFindingCheckInput: the prompt path when on, nothing when off", () => {
+  for (const config of [{}, { check_findings: false }]) {
+    expect(pipelineFindingCheckInput(config, RUN_PROMPTS)).toEqual({});
+  }
+  expect(
+    pipelineFindingCheckInput({ check_findings: true }, RUN_PROMPTS),
+  ).toEqual({
+    findingCheck: { promptPath: resolveEngineAssets().findingCheckPromptPath },
+  });
+  expect(
+    pipelineFindingCheckInput(
+      { check_findings: true, check_suspicions: true },
+      RUN_PROMPTS,
+    ),
+  ).toMatchObject({ findingCheck: { suspicions: true } });
+  expect(
+    pipelineFindingCheckInput({ check_suspicions: true }, RUN_PROMPTS),
+  ).toEqual({});
 });
 
 describe("buildCliRoutePlan: the materiality judge key (S14)", () => {

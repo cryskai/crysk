@@ -49,6 +49,7 @@ import type { buildPhaseBQueue, PreparedDiscovery } from "#rereview/prepare";
 import {
   type AgentsDirSource,
   type CliOptions,
+  resolveFindingCheck,
   resolveMaterialityGate,
   resolveMaxVerificationSteps,
 } from "#review/preflight";
@@ -211,6 +212,8 @@ export async function resolvePrPlanAndConfirm(params: {
     // re-review that hunts nothing new.
     materialityEnabled:
       resolveMaterialityGate(params.config) && !params.skipDiscovery,
+    findingCheckEnabled:
+      resolveFindingCheck(params.config) && !params.skipDiscovery,
     claudeRun: params.claudeRun,
   }).catch(async (error: unknown) => {
     await settleClaudeCredentialRefusal(params.ciAdmissionLedger, error);

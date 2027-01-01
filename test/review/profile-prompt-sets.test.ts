@@ -188,7 +188,9 @@ describe("engine-owned prompts: the profile's set over default (S4)", () => {
     "consolidate.md": assets.consolidatePromptPath,
     "summarizer.md": assets.summarizerPromptPath,
     "materiality.md": assets.materialityPromptPath,
+    "finding-check.md": assets.findingCheckPromptPath,
     "verifier.md": assets.verifierPromptPath,
+    "whole-change.md": assets.wholeChangePromptPath,
   };
 
   test("claude: every engine prompt is today's path", () => {

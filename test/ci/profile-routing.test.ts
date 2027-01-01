@@ -72,10 +72,9 @@ describe("the doctor's route plan (S6)", () => {
       s.route.modelSnapshot,
       s.route.modelVariant,
     ]);
-    // The general hunter runs Sol 6.2 at high on this profile, like the
-    // refuter, so both seats probe the same route.
+    // The general hunter's seat, then the refuter's.
     expect(routes).toEqual([
-      ["opencode", "openai", "gpt-6.2-sol", "high"],
+      ["opencode", "openai", "gpt-6.3-astra", "medium"],
       ["opencode", "openai", "gpt-6.2-sol", "high"],
     ]);
   });

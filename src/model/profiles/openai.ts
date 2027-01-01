@@ -4,7 +4,8 @@ import type { ModelProfile } from "../profiles";
 // parallel hunters `claude` runs. Juanma's approved table (odd/tasks/
 // openai-profile.md S2, "Asi si"): Sol for the refuter (6.2 since 2026-11-22), Terra for the hunters,
 // consolidate and judge, Luna for the summary. Since the general hunter became
-// the product's only one (2026-11-26) it runs Sol 6.2 instead (`hunters` below).
+// the product's only one (2026-11-26) it has its own model (`hunters` below):
+// Astra 6.3 since 2026-12-12, Sol 6.2 before.
 //
 // An effort becomes the OpenCode variant (OpenAI's Responses variants run
 // none..max). A role with no effort sends no variant, so it runs at the
@@ -33,15 +34,14 @@ export const OPENAI_PROFILE: ModelProfile = Object.freeze({
     summary: Object.freeze({ model: "opencode:openai/gpt-6-luna" }),
     judge: Object.freeze({ model: "opencode:openai/gpt-6.1-terra" }),
   }),
-  // The general hunter runs Sol 6.2 at high effort by Juanma's choice, not a
-  // measurement: no OpenAI measurement is possible for now. High mirrors the
-  // general hunter's Opus at high on the claude profile; the refuter already
-  // runs this model at that level. `roles.hunter` (Terra) stays for a hunter
-  // the spec adds.
+  // The general hunter runs Astra 6.3 at medium effort by Juanma's choice, not
+  // a measurement. Medium, not the refuter's high, because Astra lists at four
+  // times Sol's price per token. `roles.hunter` (Terra) stays for a hunter the
+  // spec adds.
   hunters: Object.freeze({
     general: Object.freeze({
-      model: "opencode:openai/gpt-6.2-sol",
-      effort: "high",
+      model: "opencode:openai/gpt-6.3-astra",
+      effort: "medium",
     }),
   }),
   // Terra first, the judge a plan with no `models.judge` runs. Then the two

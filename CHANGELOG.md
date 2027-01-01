@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2027-01-01
+
+### Added
+
+- **`check_findings`: one check of every finding, in the refuter's place.** Off by default, and only on the `claude` profile. A Sonnet session reads the change and every finding about to post, and answers whether it is true, whether the change caused it and how much it matters. Minor and pre-existing findings are listed in the summary instead of getting a comment. A severe finding is never removed: one the check cannot confirm posts as advisory, with the reason. See [The finding check](docs/configuration.md#the-finding-check).
+- **`check_suspicions`: what the hunter suspected and could not settle is checked too.** Off by default, and it needs `check_findings`. The check reads the published source of the libraries a suspicion names, downloaded at the pinned version and never run. Only confirmed suspicions are posted, always as advisory. Library names are sent to the public registries. See [Suspicions](docs/configuration.md#suspicions).
+- **`check_libraries`: the finding check reads the libraries it has to know.** Off by default, and it needs `check_findings`. When a claim depends on what a dependency does, the check names it, Crysk downloads its published source at the pinned version and asks again about that claim only. Nothing is installed or run. Library names are sent to the public registries and GitHub. See [Library source for the check](docs/configuration.md#library-source-for-the-check).
+- **`second_hunter`: two hunters on different models.** Off by default, and only on the `claude` profile. A Sonnet hunter with its own instructions reads the change as a whole beside the general Opus one, and large changes are no longer split between sessions. See [The second hunter](docs/configuration.md#the-second-hunter).
+
+### Changed
+
+- **The `openai` profile's general hunter runs on `gpt-6.3-astra` at `medium`.** It ran on `gpt-6.2-sol` at `high`. Astra's list price is four times Sol's per token. The other roles stay as they are. To keep the previous model, set `models` in your person config to `{"hunter.general": [{"model": "opencode:openai/gpt-6.2-sol", "effort": "high"}]}`.
+
+### Fixed
+
+- **A review with many findings no longer fails to post.** All the comments went to GitHub in one request, which GitHub cuts off at about 10 seconds, so a review with around 40 findings or more could end as an error with nothing on the pull request. Crysk now posts them in groups of 20. When GitHub fails or asks to slow down, Crysk waits, reads what is already on the pull request and sends only the rest. What still cannot be posted is listed in the summary.
+- **A summary with many inline findings stays within GitHub's comment limit.** From about 60 findings the summary could pass 65,536 characters, which GitHub refuses. The hidden state block now shortens the text of advisory findings, first the ones whose own comment carries the full text. None of the review's findings is dropped, and blocking findings keep their full text, so a review with that many blocking findings can still be too long.
+- **A finding GitHub did not take as a comment is recorded as having none.** It is listed in the summary, but the state block still said it had a comment.
+- **A GitHub outage or rate limit while posting is now named.** The notice said `CRYSK-UNCLASSIFIED`; it now says `CRYSK-GITHUB-UNAVAILABLE` with the HTTP status, or the code for a refused token or permission.
+- **`npx crysk` works when npm skips install scripts.** npm 12 skips them unless a package is allowed, which leaves the bundled Bun as a stub that cannot run. Since `npx` puts that stub first on `PATH`, Crysk ended with `no working Bun` even on a machine with Bun installed. It now uses the Bun binary npm already downloaded, and otherwise tries every `bun` on `PATH` instead of only the first.
+
 ## [0.13.4] - 2026-12-10
 
 ### Added
@@ -1437,7 +1458,8 @@ above). `0.1.0` below was originally published as `v1.0.0`._
 - **Spend & Size Safety Gates**: Automated budget guards (`max-changed-lines`, `max-changed-files`, `budget-usd`) skipping oversized or cost-prohibitive PRs cleanly with explicit skip status annotations.
 - **CI Automated Scaffolding**: `pr-hero setup --ci` and `pr-hero ci init` commands generating byte-accurate `.github/workflows/pr-hero.yml` configurations, complemented by the `pr-hero-ci-setup` agent skill.
 
-[Unreleased]: https://github.com/cryskai/crysk/compare/v0.13.4...HEAD
+[Unreleased]: https://github.com/cryskai/crysk/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/cryskai/crysk/compare/v0.13.4...v0.14.0
 [0.13.4]: https://github.com/cryskai/crysk/compare/v0.13.3...v0.13.4
 [0.13.3]: https://github.com/cryskai/crysk/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/cryskai/crysk/compare/v0.13.1...v0.13.2

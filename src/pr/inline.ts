@@ -441,8 +441,9 @@ export interface PostPlan {
   issueComments: PostableFinding[];
   persisting: FindingMatch[];
   resolved: PostedFindingComment[];
-  // Unmatched findings below `post_min_severity` (pr/post-floor.ts): never
-  // posted, counted in the summary instead. Taken out AFTER matching on
+  // Unmatched findings below `post_min_severity` (pr/post-floor.ts), or that the
+  // finding check keeps for the summary (isSummaryOnly): never posted, counted
+  // or listed in the summary instead. Taken out AFTER matching on
   // purpose: dropped before it, a still-live advisory comment from an earlier
   // head would land in `resolved` and read as fixed. A hidden finding that
   // matches an earlier comment stays in `persisting`.

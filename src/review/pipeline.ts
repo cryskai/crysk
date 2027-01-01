@@ -5,7 +5,8 @@
 // the hunts and the refutation themselves.
 
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, mkdir, realpath } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   type MaterialityVerdict,
@@ -25,6 +26,7 @@ import {
   agentStepKey,
   buildResolvedRoutePlan,
   claudeCliModel,
+  FINDING_CHECK_STEP_KEY,
   InvalidModelError,
   isMeasuredJudgeRoute,
   MATERIALITY_JUDGE_MODEL,
@@ -79,6 +81,8 @@ import {
   validatePlan,
 } from "#review/consolidate";
 import {
+  claimSimilarity,
+  DEDUPE_CLAIM_OVERLAP_THRESHOLD,
   type DedupedSurvivor,
   type DedupeLoser,
   groupEvidenceClass,
@@ -95,6 +99,15 @@ import {
   validateSummary,
 } from "#review/drafts";
 import {
+  applyFindingChecks,
+  FINDING_CHECK_BATCH,
+  type FindingCheck,
+  type FindingCheckAnswer,
+  isWorthAComment,
+  parseFindingChecks,
+  renderFindingCheckPrompt,
+} from "#review/finding-check";
+import {
   type DebugRefutedFinding,
   deriveTier,
   type Finding,
@@ -104,6 +117,13 @@ import {
   type RunSummary,
   type SkillOutput,
 } from "#review/findings";
+import {
+  type FetchLike,
+  fetchLibraries,
+  type LibraryRef,
+  libraryLabel,
+  MAX_LIBRARIES,
+} from "#review/library-source";
 import {
   applyMaterialityVerdicts,
   codeWindow,
@@ -128,6 +148,13 @@ import {
   resolveSpecialty,
   validateReviewSpec,
 } from "#review/spec";
+import {
+  confirmedSuspicion,
+  type HunterSuspicion,
+  parseSuspicions,
+  SUSPICIONS_CONTRACT,
+  suspicionClaim,
+} from "#review/suspicions";
 import type {
   AdjudicationOutcome,
   AdjudicationSubject,
@@ -326,6 +353,19 @@ export interface PipelineInput {
   // measured on (sonnet by default, opus through `models.judge`), and neither
   // `--model`, `models.default` nor a frontmatter edit may move it.
   materiality?: { promptPath: string };
+  // Optional engine-owned check of every finding about to post, in the
+  // refuter's place (review/finding-check.ts). ABSENT, or on a profile the
+  // check was not measured on, means the refuter leg runs as before. No `model`
+  // seat, for the judge's reason above: its route is the profile's.
+  // `suspicions`: the hunters also hand over what they could not settle, and
+  // the check settles it (review/suspicions.ts).
+  // `libraries`: the check may name the libraries it has to read, and the
+  // engine asks again with their published source.
+  findingCheck?: {
+    promptPath: string;
+    suspicions?: boolean;
+    libraries?: boolean;
+  };
   // The PR title (S9, S10): PrTarget.title in PR mode, the reviewed head's
   // commit subject in local mode. Author-controlled, so every reader gets it
   // wrapped as untrusted data. Two steps read it and no others: the
@@ -428,6 +468,8 @@ export interface PipelineInput {
 
 export interface PipelineDeps {
   runner: StepRunner;
+  // How library source is fetched (review/library-source.ts). Absent: `fetch`.
+  fetchLibrary?: FetchLike;
   // D2 PR3: optional transport registry for route admission and runner dispatch
   transportRegistry?: TransportRegistry;
   // The D1-11 readiness evidence the caller already resolved, carried from
@@ -495,6 +537,13 @@ export type PipelineProgressEvent =
       kind: "refuter-step-finished";
       findingId: string;
       verdict: string;
+      durationMs: number;
+    }
+  | { kind: "finding-check-started"; findings: number }
+  | {
+      kind: "finding-check-finished";
+      checked: number;
+      unanswered: number;
       durationMs: number;
     }
   | {
@@ -923,10 +972,14 @@ const HUNTER_EMPTY_ALLOWANCE = [
   "failure.",
 ];
 
-function hunterOutputContract(toolsEnabled: boolean): string {
+function hunterOutputContract(
+  toolsEnabled: boolean,
+  suspicions: boolean,
+): string {
   return [
     ...HUNTER_SHAPE_CONTRACT,
     ...(toolsEnabled ? HUNTER_READ_REQUIREMENT : HUNTER_EMPTY_ALLOWANCE),
+    ...(suspicions ? ["", SUSPICIONS_CONTRACT] : []),
   ].join("\n");
 }
 
@@ -1079,6 +1132,7 @@ function hunterPrompt(
   codegraph: boolean,
   intent: PrIntent = { title: "", description: "" },
   batchNote?: string,
+  suspicions = false,
 ): string {
   const wrappedTitle = wrapBlock("pr_title", nonce, intent.title);
   const wrappedDescription = wrapBlock(
@@ -1111,7 +1165,7 @@ function hunterPrompt(
     "`hops_used` and `hop_trail` are self-reported and may be cross-checked",
     "against this run's telemetry MCP-call counts.",
     "",
-    hunterOutputContract(toolsEnabled),
+    hunterOutputContract(toolsEnabled, suspicions),
   ].join("\n");
 }
 
@@ -1429,6 +1483,32 @@ interface MaterialityRecord {
   duration_ms: number;
 }
 
+// pipeline.json's `finding_check` key, written on every run for
+// ConsolidationRecord's reason. "refuter" means the check was asked for and the
+// run's profile or route plan has no measured route for it, so the refuter ran.
+interface FindingCheckRecord {
+  enabled: boolean;
+  status: "skipped" | "ran" | "refuter" | "ceiling";
+  // Findings that got a verdict, and findings nobody answered for.
+  checked: number;
+  unanswered: number;
+  // Only on a run that asked the hunters for suspicions.
+  // `repeated`: confirmed too, and left out because another hunter's comment
+  // says the same.
+  suspicions?: {
+    asked: number;
+    confirmed: number;
+    repeated: number;
+    libraries: string[];
+  };
+  // Only on a run that let the check name libraries: claims it could not settle
+  // without one, how many the second look settled, and what was read.
+  libraries?: { doubted: number; settled: number; read: string[] };
+  model?: string;
+  prompt_sha256?: string;
+  duration_ms: number;
+}
+
 // Mutated as steps complete so the pipeline-ceiling path can assemble
 // whatever exists at the moment the ceiling fires.
 interface RunState {
@@ -1450,6 +1530,18 @@ interface RunState {
   // finish() applies it after the consolidation plan; a finding with no entry
   // (not judged, failed, unsafe) keeps the tier finish() derived.
   materialityVerdicts?: Map<string, MaterialityVerdict>;
+  // Set before any leg on a run where the finding check stands in for the
+  // refuter. The refuter leg and tierFindings both read it, so a severe finding
+  // is never owed to a stage that is not going to run.
+  findingCheckSeat?: FindingCheckSeat;
+  findingCheck?: FindingCheckRecord;
+  // The verdicts that arrived, keyed by finding id.
+  findingChecks: Map<string, FindingCheck>;
+  // What the hunters could not settle, and the ones the check confirmed.
+  suspicions: HunterSuspicion[];
+  confirmedSuspicions: Finding[];
+  // Library source unpacked for the check and not removed yet.
+  libraryDirs: string[];
   // The findings finish() returns, set just before it writes pipeline.json, so
   // fillRereviewProvenance can record which priors a materiality demotion
   // released. Absent on every road that writes no findings.
@@ -1561,6 +1653,10 @@ export async function runPipeline(
     failedHunters: [],
     drafts: [],
     verdicts: new Map(),
+    findingChecks: new Map(),
+    suspicions: [],
+    confirmedSuspicions: [],
+    libraryDirs: [],
     verifyVerdicts: new Map(),
     verificationCapped: 0,
     verificationSpawned: 0,
@@ -1648,6 +1744,8 @@ export async function runPipeline(
         graceTimer = setTimeout(resolve, graceMs);
       }),
     ]);
+    // A download the grace did not wait for never reaches its own cleanup.
+    await removeLibraries(state);
     // §5.3 step 7: exactly one snapshot. If `execute()` finished inside the
     // grace it already wrote it and `writePipelinePlan`'s latch makes this call
     // a no-op; if the grace expired, this IS the snapshot.
@@ -1838,6 +1936,9 @@ async function execute(
         ...(input.materiality === undefined
           ? {}
           : { materiality: true as const }),
+        ...(input.findingCheck === undefined
+          ? {}
+          : { findingCheck: true as const }),
       });
     } catch (error) {
       // Spec: legacy Claude-only runs without `models` keep today's direct
@@ -1852,6 +1953,7 @@ async function execute(
   }
 
   state.routePlan = routePlan;
+  state.findingCheckSeat = findingCheckSeat(input, routePlan);
 
   // Pre-confirm admit route plan — explicit caller route plans require the
   // production runtime's shared registry; auto-built plans keep the offline
@@ -2042,6 +2144,7 @@ async function execute(
             batches.length,
             allBatchPaths.filter((p) => !batch.paths.includes(p)),
           ),
+      state.findingCheckSeat?.suspicions === true,
     );
     // The rendered body is written run-dir-side as an audit artifact: the
     // exact system prompt each step saw survives next to its draft. With the
@@ -2094,11 +2197,14 @@ async function execute(
             }
           }
         }
-        return validateHunterDraft(extracted, {
+        const draft = validateHunterDraft(extracted, {
           ...(state.resolveProofRef === undefined
             ? {}
             : { resolveProofRef: state.resolveProofRef }),
         });
+        return state.findingCheckSeat?.suspicions === true
+          ? { ...draft, suspicions: parseSuspicions(draft.suspicions) }
+          : draft;
       },
       // Observational tap only; emit() swallows a throwing listener.
       onRetry: (info) => emit(deps, { kind: "step-retry", ...info }),
@@ -2478,6 +2584,11 @@ async function execute(
           hunter: resolveSpecialty(entry.agent),
         });
       }
+      collectSuspicions(
+        state,
+        result.output as HunterDraft,
+        resolveSpecialty(entry.agent),
+      );
     }
   }
 
@@ -2599,7 +2710,12 @@ async function execute(
   // A survivor's own class is its dedupe winner's alone, so eligibility reads
   // the whole folded group (groupEvidenceClass, PR #610 R003): a mixed group
   // is submitted exactly as before lever D.
-  const batch = survivors.filter((s) => groupOwesRefuterCheck(s, deduped));
+  // On a run with the finding check, that stage answers for these findings
+  // after consolidation (Step 6b2) and nothing is submitted here.
+  const batch =
+    state.findingCheckSeat === undefined
+      ? survivors.filter((s) => groupOwesRefuterCheck(s, deduped))
+      : [];
   // A spec with no refuter (allowed: "at most one") skips the leg entirely —
   // configured absence, not failure: every finding stays not_submitted (so
   // inferential BLOCKER/CRITICAL findings can never reach blocking tier) and
@@ -2661,6 +2777,17 @@ async function execute(
     await runConsolidation(input, deps, state, stepsDir, boundaryNonce);
   }
   state.consolidation ??= skippedConsolidation(input);
+
+  // Step 6b2 — the finding check, over the consolidated list: the claims a
+  // person will read are the ones checked, and a merged defect is paid once.
+  if (state.findingCheckSeat !== undefined && !ceilingAborted(deps, state)) {
+    await runFindingCheck(input, deps, state, state.findingCheckSeat, {
+      stepsDir,
+      stepTimeoutMs,
+      nonce: boundaryNonce,
+      change: { patch, ...prIntent },
+    });
+  }
 
   // Step 6c — the materiality gate, over exactly the blocking findings
   // finish() will post (post-refuter, post-consolidation). HERE and never
@@ -3526,6 +3653,392 @@ async function runConsolidation(
   record.duration_ms = Date.now() - startedAt;
 }
 
+interface FindingCheckSeat {
+  promptPath: string;
+  suspicions: boolean;
+  libraries: boolean;
+  model: string;
+  effort: Effort;
+  route?: ResolvedModelRoute;
+}
+
+// Whether the finding check runs in the refuter's place on this run, and on
+// which route. Undefined keeps the refuter: the check was not asked for, the
+// profile has no measured route for it, or the plan could not carry that route.
+function findingCheckSeat(
+  input: PipelineInput,
+  routePlan: ResolvedRoutePlan | undefined,
+): FindingCheckSeat | undefined {
+  const measured = activeProfile(input).findingCheck;
+  if (input.findingCheck === undefined || measured?.effort === undefined) {
+    return undefined;
+  }
+  const seat = {
+    promptPath: input.findingCheck.promptPath,
+    suspicions: input.findingCheck.suspicions === true,
+    libraries: input.findingCheck.libraries === true,
+    model: profileModelAlias(measured.model),
+    effort: measured.effort,
+  };
+  if (routePlan === undefined) return seat;
+  const route = routeForStepKey(routePlan, FINDING_CHECK_STEP_KEY);
+  return route === undefined
+    ? undefined
+    : { ...seat, model: route.modelSnapshot, route };
+}
+
+function skippedFindingCheck(
+  input: PipelineInput,
+  state: RunState,
+): FindingCheckRecord {
+  const enabled = input.findingCheck !== undefined;
+  return {
+    enabled,
+    status: !enabled
+      ? "skipped"
+      : state.findingCheckSeat === undefined
+        ? "refuter"
+        : "ceiling",
+    checked: 0,
+    unanswered: 0,
+    duration_ms: 0,
+  };
+}
+
+// The per-agent usage key: one row for the whole fan-out.
+const FINDING_CHECK_AGENT = "finding-check";
+
+// Two hunters, or two parts of a split change, can doubt the same line. A path
+// outside the reviewed tree cannot be posted.
+function collectSuspicions(
+  state: RunState,
+  draft: HunterDraft,
+  hunter: string,
+): void {
+  // Asked for or not, a model can volunteer the field.
+  if (state.findingCheckSeat?.suspicions !== true) return;
+  for (const suspicion of draft.suspicions ?? []) {
+    const { path: file, line } = suspicion;
+    if (state.resolveProofRef?.(file) === false) continue;
+    if (state.suspicions.some((s) => s.path === file && s.line === line)) {
+      continue;
+    }
+    state.suspicions.push({ ...suspicion, hunter });
+  }
+}
+
+// The dedupe's claim overlap (review/dedupe.ts), held to a much shorter distance:
+// a suspicion carries no symbol or category to tell two defects of one function
+// apart, and a repeated comment is visible where a lost one is not.
+const TOLD_TWICE_LINES = 10;
+
+function toldTwice(
+  doubt: HunterSuspicion,
+  other: { path: string; line: number; claim: string; hunter: string },
+): boolean {
+  return (
+    doubt.hunter !== other.hunter &&
+    doubt.path === other.path &&
+    Math.abs(doubt.line - other.line) <= TOLD_TWICE_LINES &&
+    claimSimilarity(doubt.suspicion, other.claim) >=
+      DEDUPE_CLAIM_OVERLAP_THRESHOLD
+  );
+}
+
+async function removeLibraries(state: RunState): Promise<void> {
+  // The list is kept: a download that outlives the run's ceiling writes its
+  // folder again, and its own cleanup has to find it.
+  for (const dir of state.libraryDirs) {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+// One session per batch of claims, all at once. A batch that dies leaves its
+// findings with no verdict: tierFindings then posts a severe one as advisory,
+// like a dead refuter step, and leaves any other as it was. Only a lost check
+// on a severe finding makes the run partial.
+async function runFindingCheck(
+  input: PipelineInput,
+  deps: PipelineDeps,
+  state: RunState,
+  seat: FindingCheckSeat,
+  options: {
+    stepsDir: string;
+    stepTimeoutMs: number;
+    nonce: string;
+    change: { patch: string; title: string; description: string };
+  },
+): Promise<void> {
+  const startedAt = Date.now();
+  const record: FindingCheckRecord = {
+    enabled: true,
+    status: "ran",
+    checked: 0,
+    unanswered: 0,
+    model: seat.model,
+    duration_ms: 0,
+  };
+  state.findingCheck = record;
+  const { findings, owed } = tierFindings(state, state.survivors ?? []);
+  // Numbered after every finding of the run, so a confirmed one keeps its id.
+  const taken = Math.max(
+    0,
+    ...(state.survivors ?? []).map((s) => Number(s.id.slice(1)) || 0),
+  );
+  const suspicions = state.suspicions.map((suspicion, i) => ({
+    suspicion,
+    id: `F${String(taken + i + 1).padStart(3, "0")}`,
+  }));
+  const claims = [
+    ...findings,
+    ...suspicions.map(({ id, suspicion }) => ({
+      id,
+      path: suspicion.path,
+      line: suspicion.line,
+      claim: suspicionClaim(suspicion),
+    })),
+  ];
+  if (claims.length === 0) return;
+  emit(deps, { kind: "finding-check-started", findings: claims.length });
+  // One budget for the whole review, whoever asks.
+  let librariesLeft = MAX_LIBRARIES;
+  const fetchSources = async (
+    refs: readonly LibraryRef[],
+  ): Promise<ReadonlyMap<string, string>> => {
+    const wanted = [
+      ...new Map(refs.map((ref) => [libraryLabel(ref), ref])).values(),
+    ].slice(0, librariesLeft);
+    if (wanted.length === 0) return new Map();
+    librariesLeft -= wanted.length;
+    try {
+      // Outside the run dir, which CI uploads: third-party source has no place
+      // in a run's artifacts, not even when the run is cut short.
+      const dir = await realpath(
+        await mkdtemp(path.join(tmpdir(), "crysk-libraries-")),
+      );
+      state.libraryDirs.push(dir);
+      return await fetchLibraries(wanted, dir, deps.fetchLibrary ?? fetch);
+    } catch {
+      // No place to unpack: the check answers without the source.
+      return new Map();
+    }
+  };
+  let libraries: ReadonlyMap<string, string> = new Map();
+  // What the answers so far amount to. Run after each round, so that a ceiling
+  // during the next one ends the run with a true record.
+  const settle = (): Finding[] => {
+    const lost = findings.filter((f) => !state.findingChecks.has(f.id));
+    record.checked = findings.length - lost.length;
+    record.unanswered = lost.length;
+    // The hunters do not see each other, so one can report what another only
+    // doubts. Compared after the answers and never before: a doubt nobody
+    // settled must not be dropped for resembling something, and only a finding
+    // confirmed and worth its comment can stand for it.
+    const posted: {
+      path: string;
+      line: number;
+      claim: string;
+      hunter: string;
+    }[] = findings.filter((f) =>
+      isWorthAComment(state.findingChecks.get(f.id)),
+    );
+    state.confirmedSuspicions = [];
+    let repeated = 0;
+    for (const { id, suspicion } of suspicions) {
+      const finding = confirmedSuspicion(
+        id,
+        suspicion,
+        state.findingChecks.get(id),
+      );
+      if (finding === undefined) continue;
+      if (posted.some((other) => toldTwice(suspicion, other))) {
+        repeated += 1;
+        continue;
+      }
+      posted.push({ ...suspicion, claim: suspicion.suspicion });
+      state.confirmedSuspicions.push(finding);
+    }
+    if (seat.suspicions) {
+      record.suspicions = {
+        asked: suspicions.length,
+        confirmed: state.confirmedSuspicions.length,
+        repeated,
+        libraries: [...libraries.keys()],
+      };
+    }
+    record.duration_ms = Date.now() - startedAt;
+    state.perAgent[FINDING_CHECK_AGENT] = usage
+      ? {
+          tokens_total: usage.tokens_total,
+          duration_ms: record.duration_ms,
+          tokens_in: usage.tokens_in,
+          tokens_out: usage.tokens_out,
+          attempts,
+          status: lost.length > 0 ? "failed" : "ok",
+          ...(lost.length > 0 ? firstFailureDetail(settled) : {}),
+        }
+      : failedAgentEntry();
+    return lost;
+  };
+
+  const raw = await Bun.file(seat.promptPath).text();
+  const agent = parseAgentSource(raw);
+  record.prompt_sha256 = new Bun.CryptoHasher("sha256")
+    .update(raw)
+    .digest("hex");
+  const systemPromptPath = path.join(
+    options.stepsDir,
+    "finding-check.system.md",
+  );
+  await writeSystemPrompt(systemPromptPath, agent.body);
+
+  let usage: SessionUsage | undefined;
+  let attempts = 0;
+  let sessions = 0;
+  const settled: PromiseSettledResult<StepResult>[] = [];
+  const answers = new Map<string, FindingCheckAnswer>();
+  // One round of sessions over `asked`, ten claims each.
+  const ask = async (
+    asked: typeof claims,
+    sources: ReadonlyMap<string, string>,
+    askLibraries: boolean,
+  ): Promise<void> => {
+    const specs: Array<{ ids: string[]; spec: StepSpec; meta: StepMeta }> = [];
+    // A claim quoting the run's nonce cannot be asked safely. Left out alone, so
+    // it does not take the claims beside it with it.
+    const safe = asked.filter(
+      ({ path: file, claim }) =>
+        !blockForgesNonce(`${file}\n${claim}`, options.nonce),
+    );
+    for (let at = 0; at < safe.length; at += FINDING_CHECK_BATCH) {
+      const batch = safe.slice(at, at + FINDING_CHECK_BATCH);
+      const prompt = renderFindingCheckPrompt(
+        batch,
+        options.change,
+        options.nonce,
+        sources,
+        askLibraries,
+      );
+      // The change itself quotes the nonce: nothing can be asked safely.
+      if (prompt === null) continue;
+      const ids = batch.map((f) => f.id);
+      sessions += 1;
+      const name = `finding-check-${sessions}`;
+      const spec: StepSpec = {
+        name,
+        systemPromptPath,
+        prompt,
+        tools: agent.tools,
+        mcpConfigPath: input.mcpConfigPath,
+        model: seat.model,
+        effort: seat.effort,
+        cwd: input.worktree,
+        outPath: path.join(options.stepsDir, `${name}.result.json`),
+        timeoutMs: options.stepTimeoutMs,
+        maxAttempts: DEFAULT_STEP_MAX_ATTEMPTS,
+        ...(seat.route === undefined ? {} : { route: seat.route }),
+        // Entries, not the Map: the runner writes the output as JSON.
+        parse: (finalText) => [...parseFindingChecks(finalText, ids)],
+        onRetry: (info) => emit(deps, { kind: "step-retry", ...info }),
+      };
+      specs.push({ ids, spec, meta: stepMeta(spec) });
+    }
+    for (const { meta } of specs) state.steps.push(meta);
+    const outcomes = await Promise.allSettled(
+      specs.map(({ spec }) => deps.runner.run(spec)),
+    );
+    settled.push(...outcomes);
+    for (const [i, entry] of specs.entries()) {
+      const outcome = outcomes[i];
+      const result =
+        outcome?.status === "fulfilled" ? outcome.value : undefined;
+      if (result === undefined) {
+        recordStepFailure(
+          entry.meta,
+          outcome?.status === "rejected"
+            ? outcome.reason
+            : "finding check step produced no result",
+        );
+        continue;
+      }
+      usage = usage ? sumUsage(usage, result.usage) : result.usage;
+      attempts += result.attempts;
+      recordSettlement(entry.meta, result, input.runDir);
+      state.usageTotal = sumUsage(state.usageTotal, result.usage);
+      accumulateUsageV2(state, result);
+      if (result.status !== "ok") continue;
+      for (const [id, answer] of result.output as [
+        string,
+        FindingCheckAnswer,
+      ][]) {
+        answers.set(id, answer);
+        // On the state at once: a ceiling during the library stage below ends
+        // the run with whatever is here.
+        const { libraries: _named, ...check } = answer;
+        state.findingChecks.set(id, check);
+      }
+    }
+  };
+  settle();
+  try {
+    libraries = await fetchSources(
+      state.suspicions.flatMap((s) => s.libraries),
+    );
+    if (!state.ceilingFired) await ask(claims, libraries, seat.libraries);
+    if (seat.libraries) {
+      settle();
+      // A second look at the claims the check could not settle without a
+      // library. Whatever fails here, the first answer stands.
+      const doubted = claims.filter(
+        (claim) => answers.get(claim.id)?.libraries !== undefined,
+      );
+      const refs = doubted.flatMap(
+        (claim) => answers.get(claim.id)?.libraries ?? [],
+      );
+      const named = new Set(refs.map(libraryLabel));
+      const read = new Map([
+        ...[...libraries].filter(([label]) => named.has(label)),
+        ...(await fetchSources(
+          refs.filter((ref) => !libraries.has(libraryLabel(ref))),
+        )),
+      ]);
+      if (read.size > 0 && !state.ceilingFired) await ask(doubted, read, false);
+      record.libraries = {
+        doubted: doubted.length,
+        settled: doubted.filter(
+          (claim) => answers.get(claim.id)?.holds !== "unsure",
+        ).length,
+        read: [...read.keys()],
+      };
+    }
+    settle();
+  } finally {
+    await removeLibraries(state);
+  }
+  const lost = settle();
+  if (lost.some((f) => owed.has(f.id))) state.partial = true;
+  emit(deps, {
+    kind: "finding-check-finished",
+    // Every claim the started event announced, suspicions included.
+    checked: claims.filter((c) => state.findingChecks.has(c.id)).length,
+    unanswered: claims.filter((c) => !state.findingChecks.has(c.id)).length,
+    durationMs: record.duration_ms,
+  });
+}
+
+// The severe findings a second look decides the tier of: the ones the refuter
+// would have been given.
+function owedCheckIds(
+  state: RunState,
+  survivors: readonly DedupedSurvivor[],
+): Set<string> {
+  return new Set(
+    survivors
+      .filter((s) => groupOwesRefuterCheck(s, state.deduped ?? []))
+      .map((s) => s.id),
+  );
+}
+
 // The judge's budgets. A judgment is one short JSON object over a claim and a
 // 51-line window with no tools, so a step that needs more than three minutes
 // is stuck, not thinking. Two attempts, the consolidation pass's count: a
@@ -3871,6 +4384,8 @@ interface TieredFindings {
   // a protected source merged into a benign primary would otherwise vanish
   // from the guard's view (S4) — the guard follows the defect, not its wording.
   protectedIds: Set<string>;
+  // Ids in `findings` whose tier the finding check decides. Empty without one.
+  owed: ReadonlySet<string>;
   consolidation:
     | { kind: "none" }
     | { kind: "mismatch" }
@@ -3894,11 +4409,38 @@ function tierFindings(
   state: RunState,
   survivors: readonly DedupedSurvivor[],
 ): TieredFindings {
+  if (state.findingCheckSeat === undefined) {
+    return consolidatedFindings(state, survivors, new Set());
+  }
+  const owed = owedCheckIds(state, survivors);
+  const tiered = consolidatedFindings(state, survivors, owed);
+  const checked = applyFindingChecks(
+    tiered.findings,
+    state.findingChecks,
+    tiered.owed,
+  );
+  return {
+    ...tiered,
+    findings: [...checked.findings, ...state.confirmedSuspicions],
+    refuted: [...tiered.refuted, ...checked.refuted],
+  };
+}
+
+// `awaitingCheck` holds the severe findings whose finding check reads the
+// consolidated list and so has not answered yet. They carry the tier a "yes"
+// would give them while the plan is applied: the plan must not fold a finding
+// that may block into one that never can.
+function consolidatedFindings(
+  state: RunState,
+  survivors: readonly DedupedSurvivor[],
+  awaitingCheck: ReadonlySet<string>,
+): TieredFindings {
   const findings: Finding[] = [];
   const refuted: DebugRefutedFinding[] = [];
   for (const survivor of survivors) {
-    const verdict: RefuterVerdict =
-      state.verdicts.get(survivor.id) ?? "not_submitted";
+    const verdict: RefuterVerdict = awaitingCheck.has(survivor.id)
+      ? "corroborated"
+      : (state.verdicts.get(survivor.id) ?? "not_submitted");
     if (verdict === "refuted") {
       // Refuted BLOCKER/CRITICAL inferential findings leave findings[]
       // entirely — debug.refuted[] keeps them visible (tier never assigned).
@@ -3980,6 +4522,7 @@ function tierFindings(
       tieredCount,
       refuted,
       protectedIds,
+      owed: awaitingCheck,
       consolidation: { kind: "none" },
     };
   }
@@ -3999,6 +4542,7 @@ function tierFindings(
       tieredCount,
       refuted,
       protectedIds,
+      owed: awaitingCheck,
       consolidation: { kind: "mismatch" },
     };
   }
@@ -4009,11 +4553,35 @@ function tierFindings(
       protectedIds.add(entry.primary);
     }
   }
+  // A merge can fold a finding that blocks on its own evidence under one that
+  // blocks only if the check agrees. The merged finding then stands on that
+  // evidence and owes the check nothing. The plan's lead stays as it was, so
+  // its severity, its line and the folding rules do not move.
+  const byId = new Map(findings.map((f) => [f.id, f]));
+  const owed = new Set(awaitingCheck);
+  const entries = plan;
+  const merged = applyPlan(findings, entries, []).map((finding, i) => {
+    const entry = entries[i];
+    if (entry === undefined || entry.split || !awaitingCheck.has(finding.id)) {
+      return finding;
+    }
+    const proven = entry.sources
+      .map((id) => byId.get(id))
+      .find((f) => f?.tier === "blocking" && !awaitingCheck.has(f.id));
+    if (proven === undefined) return finding;
+    owed.delete(finding.id);
+    return {
+      ...finding,
+      evidence_class: proven.evidence_class,
+      refuter_verdict: proven.refuter_verdict,
+    };
+  });
   return {
-    findings: applyPlan(findings, plan, []),
+    findings: merged,
     tieredCount,
     refuted,
     protectedIds,
+    owed,
     consolidation: {
       kind: "applied",
       repairs: stats.repairs,
@@ -4280,6 +4848,7 @@ async function writePipelinePlan(
     // Unconditional, unlike the one above: every road to this write (the
     // gotchas early return included) records whether the gate was asked for.
     materiality: state.materiality ?? skippedMateriality(input, state),
+    finding_check: state.findingCheck ?? skippedFindingCheck(input, state),
     // `--shared-prefix` arm identity, read off the artifact: a run
     // whose hunters all sit in groups of one has no warm-up row to tell it
     // from control. Absent means the control layout, byte for byte.

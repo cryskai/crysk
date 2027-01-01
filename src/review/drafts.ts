@@ -12,6 +12,7 @@ import type {
 } from "./findings";
 import { unresolvedProofRefs } from "./proof-refs";
 import { isSafeSlug } from "./spec";
+import type { Suspicion } from "./suspicions";
 
 // What a hunter emits: a Finding minus the two fields the pipeline assigns
 // later (tier at Step 7, refuter_verdict at Step 6).
@@ -19,6 +20,8 @@ export type DraftFinding = Omit<Finding, "tier" | "refuter_verdict">;
 
 export interface HunterDraft {
   findings: DraftFinding[];
+  // Only on a run that asked for them (review/suspicions.ts).
+  suspicions?: Suspicion[];
 }
 
 // #214, widened by #299: a hunt that was given tools and whose transport

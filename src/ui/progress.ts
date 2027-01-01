@@ -186,6 +186,20 @@ export function startLineRenderer(startedAtMs: number): ProgressRenderer {
         case "refuter-step-finished":
           line(`refuter ${event.findingId}: ${event.verdict}`);
           return;
+        case "finding-check-started":
+          line(
+            `finding check: ${event.findings} finding` +
+              `${event.findings === 1 ? "" : "s"} to check`,
+          );
+          return;
+        case "finding-check-finished":
+          line(
+            `finding check: ${event.checked} checked` +
+              (event.unanswered === 0
+                ? ""
+                : `, ${event.unanswered} with no answer`),
+          );
+          return;
         case "verify-started":
           line(
             `verify: ${event.queued} prior finding` +

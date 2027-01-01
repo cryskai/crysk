@@ -7,12 +7,14 @@ import {
   BUNDLED_AGENT_FILES,
   CI_SETUP_SKILL_FILES,
   CONSOLIDATE_PROMPT_PATH,
+  FINDING_CHECK_PROMPT_PATH,
   GENERAL_SKILL_FILES,
   MATERIALITY_PROMPT_PATH,
   PR_SKILL_FILES,
   SUMMARIZER_PROMPT_PATH,
   TRIAGE_SKILL_FILES,
   VERIFIER_PROMPT_PATH,
+  WHOLE_CHANGE_PROMPT_PATH,
 } from "./asset-manifest";
 
 export type AssetMode = "dev" | "npm" | "compiled";
@@ -22,9 +24,11 @@ export interface EngineAssets {
   bundledAgentFiles: Record<string, string>; // logical filename → path, from the manifest (every mode)
   defaultAgentsDir: string; // the prompts/default dir in dev/npm, or embedded asset directory when compiled
   consolidatePromptPath: string;
+  findingCheckPromptPath: string;
   materialityPromptPath: string;
   summarizerPromptPath: string;
   verifierPromptPath: string;
+  wholeChangePromptPath: string;
   triageSkillFiles: Record<string, string>; // logical filename → path, from the manifest
   ciSetupSkillFiles: Record<string, string>; // logical filename → path, from the manifest
   prSkillFiles: Record<string, string>; // logical filename → path, from the manifest
@@ -74,7 +78,7 @@ function resolveVersion(): string {
     // Ignore read errors
   }
 
-  return "0.13.4";
+  return "0.14.0";
 }
 
 // Bun file imports can emit "./name-hash.ext" in bundled npm builds.
@@ -117,9 +121,11 @@ export function resolveEngineAssets(): EngineAssets {
     bundledAgentFiles,
     defaultAgentsDir,
     consolidatePromptPath: resolveBundledFilePath(CONSOLIDATE_PROMPT_PATH),
+    findingCheckPromptPath: resolveBundledFilePath(FINDING_CHECK_PROMPT_PATH),
     materialityPromptPath: resolveBundledFilePath(MATERIALITY_PROMPT_PATH),
     summarizerPromptPath: resolveBundledFilePath(SUMMARIZER_PROMPT_PATH),
     verifierPromptPath: resolveBundledFilePath(VERIFIER_PROMPT_PATH),
+    wholeChangePromptPath: resolveBundledFilePath(WHOLE_CHANGE_PROMPT_PATH),
     triageSkillFiles: resolveBundledFileMap(TRIAGE_SKILL_FILES),
     ciSetupSkillFiles: resolveBundledFileMap(CI_SETUP_SKILL_FILES),
     prSkillFiles: resolveBundledFileMap(PR_SKILL_FILES),

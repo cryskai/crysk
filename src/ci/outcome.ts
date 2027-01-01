@@ -324,7 +324,8 @@ export function actionsRunUrl(
 // (CredentialRefusalError, security/claude-credential.ts): a Claude route with no
 // credential (CRYSK-CRED-MISSING, the trigger's own class for it) and an OpenCode
 // route with no auth record (CRYSK-CRED-UNUSABLE, the class its first step would
-// have failed with).
+// have failed with). The github class is a GitHub call the CLI made and GitHub refused
+// or failed (GhCallError, src/pr/gh-failure.ts).
 export type CliErrorClass =
   | { kind: "unknown" }
   | { kind: "trigger"; check: "no-credential" }
@@ -342,6 +343,7 @@ export type CliErrorClass =
     }
   | { kind: "prompt-set" }
   | { kind: "gotchas"; reason: "empty" | "placeholder" }
+  | { kind: "github"; status: number; rateLimited?: boolean }
   | { kind: "invariant" };
 
 // The final commit status a gate run could not write after its review was delivered.
@@ -645,6 +647,19 @@ export function parseSetupRecord(text: string): SetupRecord | undefined {
   return { v: 1, cls, detail: value.detail };
 }
 
+// The github class, shared by the trigger's reader and the CLI's (both write it). A
+// status must be an integer, and rateLimited is either absent or true.
+function parseGithubClass(
+  value: Record<string, unknown>,
+): GithubClass | undefined {
+  if (!Number.isInteger(value.status)) return undefined;
+  const status = value.status as number;
+  if (value.rateLimited === undefined) return { kind: "github", status };
+  return value.rateLimited === true
+    ? { kind: "github", status, rateLimited: true }
+    : undefined;
+}
+
 // The classes the trigger writes. Any other kind is refused: the record is a
 // contract between two modules, and a wider reader would hide a writer's bug.
 // The trigger's writer type (RecordClass in src/ci/trigger.ts) allows exactly
@@ -658,14 +673,7 @@ function parseRecordClass(value: unknown): ErrorClass | undefined {
       ? { kind: "trigger", check: "pr-unresolved" }
       : undefined;
   }
-  if (value.kind === "github") {
-    if (!Number.isInteger(value.status)) return undefined;
-    const status = value.status as number;
-    if (value.rateLimited === undefined) return { kind: "github", status };
-    return value.rateLimited === true
-      ? { kind: "github", status, rateLimited: true }
-      : undefined;
-  }
+  if (value.kind === "github") return parseGithubClass(value);
   return undefined;
 }
 
@@ -804,6 +812,7 @@ function parseCliClass(value: unknown): CliErrorClass | undefined {
     }
     return undefined;
   }
+  if (value.kind === "github") return parseGithubClass(value);
   if (value.kind === "invariant") return { kind: "invariant" };
   return undefined;
 }

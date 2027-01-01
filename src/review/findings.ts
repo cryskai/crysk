@@ -5,6 +5,7 @@
 // validates the assembled output and merges in the driver-owned run envelope
 // (schema_version, telemetry) before anything is written to a run dir.
 
+import type { FindingCheck } from "./finding-check";
 import { isSafetyProtected } from "./materiality-gate";
 import type { RootCauseSummary } from "./root-cause";
 
@@ -88,6 +89,10 @@ export interface Finding {
   // `root_cause_id`: both validators are allowlists that never reject unknown
   // keys, so the schema stays 1.0.0 and a document without it still validates.
   materiality?: { label: "material" | "immaterial"; reason: string };
+  // The finding check's verdict (review/finding-check.ts), present only on a
+  // run that had `check_findings` on. ADDITIVE and OPTIONAL, same precedent as
+  // `materiality`.
+  check?: FindingCheck;
 }
 
 // Refuted findings are excluded from `findings[]` (scorer contract unchanged)

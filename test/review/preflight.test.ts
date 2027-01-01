@@ -1491,6 +1491,9 @@ function messageOf(run: () => unknown): string {
 // so a future narrowing of the team file's surface has to be deliberate.
 const PRE_C5_LOCAL_KEYS = [
   "agents_dir",
+  "check_findings",
+  "check_libraries",
+  "check_suspicions",
   "ci_admission_observe_only",
   "ci_advisory_weight",
   "ci_blocking_weight",
@@ -1507,6 +1510,7 @@ const PRE_C5_LOCAL_KEYS = [
   "max_verification_steps",
   "post",
   "post_min_severity",
+  "second_hunter",
   "summary",
   "suspicion_priors",
 ];
@@ -1530,6 +1534,10 @@ describe("CONFIG_DIRECTION", () => {
       max_changed_lines: 1500,
       max_changed_files: 150,
       materiality_gate: false,
+      check_findings: false,
+      check_suspicions: false,
+      check_libraries: false,
+      second_hunter: false,
       post: false,
       post_min_severity: "warning",
       ci_review_policy: "risk_aware",
@@ -1571,6 +1579,10 @@ describe("CONFIG_DIRECTION", () => {
       max_changed_lines: "capped",
       max_changed_files: "capped",
       materiality_gate: "capped",
+      check_findings: "capped",
+      check_suspicions: "capped",
+      check_libraries: "capped",
+      second_hunter: "capped",
       post: "capped",
       post_min_severity: "person",
       ci_review_policy: "repo",
@@ -1614,6 +1626,10 @@ describe("parseGlobalConfig", () => {
       credentials: { claude: ["api_key"] },
       max_verification_steps: 2,
       materiality_gate: false,
+      check_findings: false,
+      check_suspicions: false,
+      check_libraries: false,
+      second_hunter: false,
       post: true,
     };
     expect(parseGlobalConfig(JSON.stringify(admitted))).toEqual(
@@ -1832,9 +1848,15 @@ describe("mergeConfig", () => {
     expect(enabled(undefined, undefined).effective.summary).toBeUndefined();
   });
 
-  test("post and materiality_gate are folded with boolean AND (capped)", () => {
+  test("post, materiality_gate and both checks are folded with boolean AND (capped)", () => {
     const mergeBool = (
-      key: "post" | "materiality_gate",
+      key:
+        | "post"
+        | "materiality_gate"
+        | "check_findings"
+        | "check_suspicions"
+        | "check_libraries"
+        | "second_hunter",
       global?: boolean,
       repo?: boolean,
     ) =>
@@ -1843,7 +1865,14 @@ describe("mergeConfig", () => {
         repo === undefined ? {} : layer({ [key]: repo }),
       );
 
-    for (const key of ["post", "materiality_gate"] as const) {
+    for (const key of [
+      "post",
+      "materiality_gate",
+      "check_findings",
+      "check_suspicions",
+      "check_libraries",
+      "second_hunter",
+    ] as const) {
       // Both true -> repo true
       const tt = mergeBool(key, true, true);
       expect(tt.effective[key]).toBe(true);
@@ -1975,6 +2004,10 @@ describe("mergeConfig", () => {
       max_changed_lines: "default",
       max_changed_files: "default",
       materiality_gate: "default",
+      check_findings: "default",
+      check_suspicions: "default",
+      check_libraries: "default",
+      second_hunter: "default",
       post: "default",
       post_min_severity: "default",
       ci_review_policy: "default",

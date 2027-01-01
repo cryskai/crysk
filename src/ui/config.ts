@@ -185,6 +185,22 @@ export function configRows(
       effective.materiality_gate?.toString(),
       sources.materiality_gate,
     ),
+    check_findings: cell(
+      effective.check_findings?.toString(),
+      sources.check_findings,
+    ),
+    check_suspicions: cell(
+      effective.check_suspicions?.toString(),
+      sources.check_suspicions,
+    ),
+    check_libraries: cell(
+      effective.check_libraries?.toString(),
+      sources.check_libraries,
+    ),
+    second_hunter: cell(
+      effective.second_hunter?.toString(),
+      sources.second_hunter,
+    ),
     post: cell(effective.post?.toString(), sources.post),
     post_min_severity: cell(
       effective.post_min_severity,

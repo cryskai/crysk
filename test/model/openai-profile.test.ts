@@ -63,11 +63,11 @@ describe("the openai profile (S2)", () => {
       "opencode:openai/gpt-6.1-terra",
       "xhigh",
     ]);
-    // The general hunter runs Sol 6.2 at high, by Juanma's choice, not a
-    // measurement ("no utilices terra, usa sol 6.2").
+    // The general hunter runs Astra 6.3 at medium, by Juanma's choice, not a
+    // measurement.
     expect(pick("hunter.general")).toEqual([
-      "opencode:openai/gpt-6.2-sol",
-      "high",
+      "opencode:openai/gpt-6.3-astra",
+      "medium",
     ]);
     expect(pick("refuter")).toEqual(["opencode:openai/gpt-6.2-sol", "high"]);
     expect(pick("consolidate")).toEqual([
@@ -119,15 +119,15 @@ describe("a zero-config openai plan (S4, S5, S9)", () => {
     expect(byKey.get("summarizer")?.modelVariant).toBeUndefined();
   });
 
-  test("the product spec's general hunter runs Sol 6.2 at high, not Terra", async () => {
+  test("the product spec's general hunter runs Astra 6.3 at medium, not Terra", async () => {
     const plan = await openaiPlan({ spec: localReviewSpec({}) });
     const hunters = plan.steps.filter((s) => s.role === "hunter");
     expect(hunters.map((s) => s.stepKey)).toEqual(["hunter-general"]);
     expect(hunters[0]?.route).toMatchObject({
       backend: "opencode",
       provider: "openai",
-      modelSnapshot: "gpt-6.2-sol",
-      modelVariant: "high",
+      modelSnapshot: "gpt-6.3-astra",
+      modelVariant: "medium",
     });
   });
 
