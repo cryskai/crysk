@@ -175,6 +175,13 @@ export function isSummaryOnly(
   return finding.check.impact === "P3" || !finding.check.from_change;
 }
 
+// Confirmed, caused by the change and worth telling someone.
+export function isWorthAComment(
+  check: FindingCheck | undefined,
+): check is FindingCheck {
+  return check?.holds === "yes" && check.from_change && check.impact !== "P3";
+}
+
 // What the verdicts do to the findings about to post:
 //   - a severe finding owed a second look (`owedIds`) blocks only when the
 //     claim holds. With no verdict, or any other one, it posts as advisory.

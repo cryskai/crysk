@@ -152,11 +152,6 @@ export function consolidationPrompt(
 // the blocking tier or post it twice. Measured effect: of the 49 Martian 50
 // plans, 3 change (sentry-3, discourse-4, cal-11059).
 //
-// `awaiting` holds the blocking findings that keep their tier only if a check
-// still to come says so (the finding check, which reads the merged list). A
-// blocking source that owes no check leads over them, or the merge would hand
-// its tier to an answer it never needed.
-//
 // `stats`, when passed, receives the number of entries the rules changed:
 // promoted, folded away, or appended. pipeline.json records it so a repair is
 // never silent. Rule 0 reorders evidence and changes no posted finding, so it
@@ -165,12 +160,10 @@ export function enforcePlanInvariants(
   plan: PlanEntry[],
   findings: readonly Finding[],
   stats?: { repairs: number },
-  awaiting: ReadonlySet<string> = new Set(),
 ): PlanEntry[] {
   const blocking = new Set(
     findings.filter((f) => f.tier === "blocking").map((f) => f.id),
   );
-  const settled = (id: string) => blocking.has(id) && !awaiting.has(id);
   let repairs = 0;
 
   // Rule H — one home per source, before any other rule reads the sources. A
@@ -216,12 +209,8 @@ export function enforcePlanInvariants(
   const promoted = oneHome
     .map(primaryFirst)
     .map((e) => {
-      if (e.split || settled(e.primary)) return e;
-      const first =
-        e.sources.find(settled) ??
-        (blocking.has(e.primary)
-          ? undefined
-          : e.sources.find((s) => blocking.has(s)));
+      if (e.split || blocking.has(e.primary)) return e;
+      const first = e.sources.find((s) => blocking.has(s));
       if (first === undefined) return e;
       repairs += 1;
       return { ...e, primary: first };
@@ -252,8 +241,7 @@ export function enforcePlanInvariants(
       continue;
     }
     const own = e.sources.filter((s) => !first.sources.includes(s));
-    const lead =
-      own.find(settled) ?? own.find((s) => blocking.has(s)) ?? own[0];
+    const lead = own.find((s) => blocking.has(s)) ?? own[0];
     if (lead !== undefined && !firstByPrimary.has(lead)) {
       const releaded = {
         ...e,

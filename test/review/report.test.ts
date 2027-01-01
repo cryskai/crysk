@@ -2960,8 +2960,20 @@ test("a partial review with only minor findings does not say nothing was reporte
     undefined,
     [finding({ id: "F001", path: "src/a.ts", line: 3 })],
   );
-  expect(body).toContain("only the minor or pre-existing findings below");
+  expect(body).toContain("only findings that get no comment, noted below");
   expect(body).not.toContain("reported nothing");
+  const floored = renderPrComment(
+    doc({ findings: [], run_status: "partial" }),
+    undefined,
+    undefined,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { count: 2, floor: "blocking" },
+  );
+  expect(floored).not.toContain("reported nothing");
 });
 
 describe("renderRereviewClosedComment", () => {

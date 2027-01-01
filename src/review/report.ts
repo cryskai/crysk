@@ -749,7 +749,7 @@ export function renderPrComment(
     const cleanBill = cleanBillLine(
       doc.run_status,
       delta?.rereview,
-      minor.length > 0,
+      minor.length > 0 || notPosted !== undefined,
     );
     // A plain clean bill adds nothing to the ✅ title, so it is left out. With
     // findings held back by the floor, the title itself narrows to the floor.
@@ -1127,13 +1127,13 @@ function skippedDiscoveryCleanBillLine(rereview: RereviewDelta): string {
 function cleanBillLine(
   runStatus: FindingsDocument["run_status"],
   rereview: RereviewDelta | undefined,
-  // Whether the summary lists minor findings, so that no line above the list
-  // says there was nothing.
-  minor: boolean,
+  // Whether the summary goes on to mention findings that got no comment, so
+  // that no line above them says there was nothing.
+  unposted: boolean,
 ): string {
   if (runStatus === "partial") {
     return (
-      `The agents that completed reported ${minor ? "only the minor or pre-existing findings below" : "nothing"}. That is not a clean ` +
+      `The agents that completed reported ${unposted ? "only findings that get no comment, noted below" : "nothing"}. That is not a clean ` +
       "bill: read it against the coverage above."
     );
   }

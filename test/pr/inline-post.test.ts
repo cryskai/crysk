@@ -2620,7 +2620,7 @@ describe("postInlineFindings — re-review closing comment", () => {
     });
     const body = closingPosts(calls)[0]?.stdin ?? "";
     expect(body).not.toContain("findings already on the PR were kept");
-    expect(body).toContain("No findings in this pass.");
+    expect(body).toContain("1 finding below `post_min_severity`");
   });
 
   test("a clean re-review posts one closing comment after the summary PATCH", async () => {

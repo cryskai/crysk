@@ -9,7 +9,7 @@
 // claim, and only a confirmed one becomes a finding, always advisory.
 
 import type { DraftFinding } from "#review/drafts";
-import type { FindingCheck } from "#review/finding-check";
+import { type FindingCheck, isWorthAComment } from "#review/finding-check";
 import type { Finding, Severity } from "#review/findings";
 import { type LibraryRef, parseLibraryRef } from "#review/library-source";
 
@@ -102,9 +102,7 @@ export function confirmedSuspicion(
   suspicion: HunterSuspicion,
   check: FindingCheck | undefined,
 ): Finding | undefined {
-  if (check?.holds !== "yes" || !check.from_change || check.impact === "P3") {
-    return undefined;
-  }
+  if (!isWorthAComment(check)) return undefined;
   return {
     id,
     category: 15,

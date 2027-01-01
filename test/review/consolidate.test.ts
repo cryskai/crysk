@@ -266,26 +266,6 @@ test("enforcePlanInvariants rule 1: a WARNING primary absorbing a blocking sourc
   expect(stats.repairs).toBe(1);
 });
 
-test("enforcePlanInvariants rule 1: a blocking source that owes no check leads over one that does", () => {
-  const findings = [blockingF("F001"), blockingF("F002")];
-  const plan = [
-    { primary: "F001", sources: ["F001", "F002"], split: false, claim: "m" },
-  ];
-  const [entry] = enforcePlanInvariants(
-    plan,
-    findings,
-    undefined,
-    new Set(["F001"]),
-  );
-  expect(entry?.primary).toBe("F002");
-  // Both owe one, or neither does: the plan's own lead stands.
-  for (const awaiting of [new Set(["F001", "F002"]), new Set<string>()]) {
-    expect(
-      enforcePlanInvariants(plan, findings, undefined, awaiting)[0]?.primary,
-    ).toBe("F001");
-  }
-});
-
 test("enforcePlanInvariants rule 2: an entry repeating a primary but carrying its own source is led by that source", () => {
   // The second entry names F001 again but brings F003, which no other entry
   // carries: it describes F003's defect under the wrong primary. Folding it

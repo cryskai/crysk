@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -540,6 +540,57 @@ describe("finding check: a merge never costs proven evidence its tier", () => {
   });
 });
 
+describe("finding check: a merge that rests on proven evidence", () => {
+  test("keeps the plan's lead, and a plan that repeats it still posts once", async () => {
+    const input = await makeInput({
+      ...CHECK_ON,
+      consolidate: {
+        promptPath: path.join(
+          import.meta.dir,
+          "..",
+          "..",
+          "prompts",
+          "consolidate.md",
+        ),
+      },
+    });
+    const merged = "the width is scaled twice and then exported";
+    const runner = new FakeStepRunner({
+      ...hunters([
+        severe(),
+        draft({
+          id: "REL-2",
+          line: 400,
+          symbol: "export",
+          severity: "CRITICAL",
+          claim: CLAIMS.exporter,
+          dedupe_key: "src/app.ts:export:1",
+        }),
+      ]),
+      consolidate: (spec) =>
+        parsed(
+          spec,
+          JSON.stringify({
+            findings: [
+              { primary: "F001", sources: ["F001", "F002"], claim: merged },
+              { primary: "F001", sources: ["F001"], claim: CLAIMS.width },
+            ],
+          }),
+        ),
+      "finding-check": checker({ [merged]: { holds: "unsure" } }),
+    });
+    const { skillOutput } = await runPipeline(input, { runner });
+    expect(
+      skillOutput.findings.map((f) => [
+        f.severity,
+        f.line,
+        f.tier,
+        f.evidence_class,
+      ]),
+    ).toEqual([["BLOCKER", 10, "blocking", "deterministic"]]);
+  });
+});
+
 describe("finding check: one claim it cannot ask about", () => {
   test("a claim quoting the nonce is left out alone", async () => {
     const input = await makeInput(CHECK_ON);
@@ -726,6 +777,51 @@ describe("suspicions: what a hunter could not settle", () => {
     expect(second.skillOutput.findings.map((f) => f.line)).toEqual([14]);
   });
 
+  test("only a finding worth its comment can stand for a confirmed doubt", async () => {
+    for (const answer of [
+      { holds: "unsure" },
+      { impact: "P3" },
+      { from_change: false },
+    ] as const) {
+      const input = await makeInput(SUSPICIONS_ON);
+      const { skillOutput } = await runPipeline(input, {
+        runner: new FakeStepRunner({
+          ...twoHunters([severe({ severity: "WARNING" })], [told]),
+          "finding-check": checker({ [CLAIMS.width]: answer }),
+        }),
+        fetchLibrary: offline,
+      });
+      expect(skillOutput.findings.map((f) => f.line)).toEqual([10, 14]);
+    }
+  });
+
+  test("a similar doubt further down the file is another defect", async () => {
+    const input = await makeInput(SUSPICIONS_ON);
+    const { skillOutput } = await runPipeline(input, {
+      runner: new FakeStepRunner({
+        ...twoHunters([severe()], [{ ...told, line: 60 }]),
+        "finding-check": checker(),
+      }),
+      fetchLibrary: offline,
+    });
+    expect(skillOutput.findings.map((f) => f.line)).toEqual([10, 60]);
+  });
+
+  test("two hunters with one doubt post it once", async () => {
+    const input = await makeInput(SUSPICIONS_ON);
+    const doubting = (suspicion: unknown) => (spec: StepSpec) =>
+      parsed(spec, JSON.stringify({ findings: [], suspicions: [suspicion] }));
+    const { skillOutput } = await runPipeline(input, {
+      runner: new FakeStepRunner({
+        "hunter-reliability": doubting(told),
+        "hunter-resilience": doubting({ ...told, line: 16 }),
+        "finding-check": checker(),
+      }),
+      fetchLibrary: offline,
+    });
+    expect(skillOutput.findings.map((f) => f.line)).toEqual([14]);
+  });
+
   test("off: the hunter is not asked and a volunteered one is ignored", async () => {
     const input = await makeInput(CHECK_ON);
     const runner = new FakeStepRunner({
@@ -827,6 +923,8 @@ describe("libraries: what the check has to read to answer", () => {
     claim: CLAIMS.exporter,
     dedupe_key: "src/app.ts:export:1",
   });
+  const unpacked = () =>
+    readdirSync(tmpdir()).filter((f) => f.startsWith("crysk-libraries-"));
   const BOTH_ON = {
     findingCheck: { ...LIBRARIES_ON.findingCheck, suspicions: true },
   };
@@ -853,7 +951,8 @@ describe("libraries: what the check has to read to answer", () => {
       ...withSuspicions([severe(), other], [suspicion([])]),
       "finding-check": twoLooks(checker()),
     });
-    const { skillOutput } = await runPipeline(input, {
+    const before = unpacked();
+    const { skillOutput, perAgent } = await runPipeline(input, {
       runner,
       fetchLibrary: () => new Promise(() => {}),
     });
@@ -870,8 +969,69 @@ describe("libraries: what the check has to read to answer", () => {
       unanswered: 0,
       suspicions: { asked: 1, confirmed: 1 },
     });
-    // Whatever the download leaves behind is not in what CI uploads.
-    expect(existsSync(path.join(input.runDir, "libraries"))).toBe(false);
+    expect(perAgent["finding-check"]?.tokens_total).toBeGreaterThan(0);
+    // The download that never ended leaves nothing behind.
+    expect(unpacked()).toEqual(before);
+  });
+
+  test("a ceiling before the first answer records what was left unanswered", async () => {
+    const input = await makeInput({
+      ...BOTH_ON,
+      pipelineTimeoutMs: 150,
+      ceilingGraceMs: 20,
+    });
+    const { skillOutput } = await runPipeline(input, {
+      runner: new FakeStepRunner({
+        ...withSuspicions([severe()], [suspicion(named)]),
+      }),
+      fetchLibrary: () => new Promise(() => {}),
+    });
+    expect(skillOutput.findings[0]?.tier).toBe("advisory");
+    expect(await recordOf(input.runDir)).toMatchObject({
+      checked: 0,
+      unanswered: 1,
+      suspicions: { asked: 1, confirmed: 0 },
+    });
+  });
+
+  test("with nowhere to unpack, the check answers without the source", async () => {
+    const input = await makeInput(LIBRARIES_ON);
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = "/nonexistent-crysk";
+    try {
+      const { skillOutput } = await runPipeline(input, {
+        runner: new FakeStepRunner({
+          ...hunters([severe()]),
+          "finding-check": twoLooks(checker()),
+        }),
+        fetchLibrary: source,
+      });
+      expect(skillOutput.findings[0]?.check?.holds).toBe("unsure");
+      expect(skillOutput.run_status).toBe("complete");
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
+  });
+
+  test("a library the hunters already had is not downloaded again", async () => {
+    const input = await makeInput(BOTH_ON);
+    let downloads = 0;
+    await runPipeline(input, {
+      runner: new FakeStepRunner({
+        ...withSuspicions([severe()], [suspicion(named)]),
+        "finding-check": twoLooks(checker()),
+      }),
+      fetchLibrary: async () => {
+        downloads += 1;
+        return source();
+      },
+    });
+    expect(downloads).toBe(1);
+    expect((await recordOf(input.runDir)).libraries).toMatchObject({
+      settled: 1,
+      read: ["npm lister@2.1.0"],
+    });
   });
 
   test("the hunters' libraries and the check's share one budget, and one copy", async () => {
@@ -925,7 +1085,7 @@ describe("libraries: what the check has to read to answer", () => {
     });
     await runPipeline(input, { runner, fetchLibrary: source });
     expect(folder).not.toBe("");
-    expect(folder.startsWith(input.runDir)).toBe(false);
+    expect(folder.startsWith(realpathSync(input.runDir))).toBe(false);
     expect(existsSync(folder)).toBe(false);
   });
 
