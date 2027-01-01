@@ -22,6 +22,7 @@ import { WorkspaceReadBroker } from "../../src/security/workspace-read-broker";
 import { qualifyOpenCodeServer } from "../../src/transports/opencode-admission";
 import { createOpenCodeClient } from "../../src/transports/opencode-client";
 import { OpenCodeSdkTransport } from "../../src/transports/opencode-sdk";
+import { readAttemptEvidence } from "../support/attempt-evidence";
 
 for (const selector of ["relative", "absolute", "git-C"] as const)
   for (const mode of ["valid", "wrong-readback"] as const)
@@ -265,6 +266,7 @@ for (const selector of ["relative", "absolute", "git-C"] as const)
             "selector",
             1,
           );
+          await readAttemptEvidence(artifactPath);
           await writeFile(
             join(root, "run-identity.json"),
             JSON.stringify(identity),

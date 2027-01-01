@@ -37,6 +37,7 @@ import {
   type OpenCodeClientEvent,
   OpenCodeSdkTransport,
 } from "../../src/transports/opencode-sdk";
+import { readAttemptEvidence } from "../support/attempt-evidence";
 
 // ---- shared fixtures (mirrors test/harness/concurrency-wiring.test.ts) ----
 
@@ -119,9 +120,9 @@ async function makeStep(
 // normalized outcome into the attempt evidence, so token identity (replay
 // dedupe) stays observable now that no dollar figure rides on a reservation.
 async function attemptTotalKnown(dir: string): Promise<number | undefined> {
-  const evidence = await Bun.file(
+  const evidence = await readAttemptEvidence(
     path.join(dir, "evidence.hunter-reliability.attempt1.json"),
-  ).json();
+  );
   return evidence.outcome.usage.tokens.totalKnown;
 }
 
@@ -1190,9 +1191,9 @@ test("attempt evidence preserves real proof and parsed empty findings for the dr
     spawnFn: fakeSpawn,
   }).run(step);
   expect(result.status).toBe("ok");
-  const evidence = await Bun.file(
+  const evidence = await readAttemptEvidence(
     path.join(dir, `evidence.${step.name}.attempt1.json`),
-  ).json();
+  );
   expect(evidence.outcome.terminalProof).toEqual(proof);
   expect(evidence.delivered).toBe(true);
   expect(evidence.outputSha256).toMatch(/^[a-f0-9]{64}$/);

@@ -9,6 +9,7 @@ import {
 } from "../benchmarks/martian/martian-judge";
 import { routeIdentityFields } from "../src/harness/single-step";
 import { OpenCodeEvidenceCollector } from "../src/transports/opencode-evidence";
+import { readAttemptEvidence } from "./support/attempt-evidence";
 
 test("legacy proofless complete findings never qualifies", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "prhero-bench-proof-"));
@@ -187,6 +188,7 @@ async function realAttemptFixture(
     }) as typeof Bun.spawn,
   }).run(step);
   expect(result.status).toBe("ok");
+  await readAttemptEvidence(attemptEvidencePath(step.outPath, step.name, 1));
   const identity: BenchmarkIdentity = {
     schemaVersion: 1,
     fingerprint: "a".repeat(64),
