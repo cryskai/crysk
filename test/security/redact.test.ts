@@ -721,8 +721,11 @@ describe("redactSessionText: a key after an encoded or escaped prefix", () => {
 // quadratic, on any machine, so a ratio under 8 separates them. A ratio
 // cannot see a regression that stays linear but gets much slower (a bounded
 // rescan per start), so 4 MiB also keeps a ceiling of 10 s: about 4x the
-// slowest runner measured, and far below that kind of regression. Each repeat
-// is redacted as it would be alone.
+// slowest runner measured, and far below that kind of regression. A busy runner
+// can stall one timing and not the other (the ratio read 8.3 and 9.7 on macOS
+// Intel, v0.14.0), and a stall only ever adds time, so each size counts its
+// fastest run: three of the small one, and up to five of the large one while the
+// ratio is over the limit. A quadratic scan stays at 16x however often it is timed. Each repeat is redacted as it would be alone.
 describe("redaction stays linear on unclosed expressions", () => {
   const MIB = 1024 * 1024;
   const timed = (redact: (text: string) => string, text: string) => {
@@ -743,13 +746,23 @@ describe("redaction stays linear on unclosed expressions", () => {
       const small = Math.floor(MIB / unit.length);
       const large = small * 4;
       redact(unit.repeat(1024)); // warm up, so the first timing is not compile time
-      const one = timed(redact, unit.repeat(small));
-      const four = timed(redact, unit.repeat(large));
-      expect(four.ms / Math.max(one.ms, 1)).toBeLessThan(8);
-      expect(four.ms).toBeLessThan(10_000);
-      expect(four.out).toBe(redact(unit).repeat(large));
+      const smallText = unit.repeat(small);
+      const largeText = unit.repeat(large);
+      const expected = redact(unit).repeat(large);
+      const one = Math.min(...[1, 2, 3].map(() => timed(redact, smallText).ms));
+      let four = Number.POSITIVE_INFINITY;
+      let ratio = Number.POSITIVE_INFINITY;
+      for (let run = 0; run < 5 && ratio >= 8; run++) {
+        const timing = timed(redact, largeText);
+        expect(timing.out).toBe(expected);
+        four = Math.min(four, timing.ms);
+        ratio = four / Math.max(one, 1);
+        if (four >= 10_000) break;
+      }
+      expect(four).toBeLessThan(10_000);
+      expect(ratio).toBeLessThan(8);
     },
-    30_000,
+    60_000,
   );
 
   test("an unclosed expression after a secret name is hidden, not kept", () => {
