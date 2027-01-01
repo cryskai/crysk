@@ -13,7 +13,8 @@
 // Under Node, the TypeScript CLI cannot be imported, so this file spawns Bun
 // on src/cli.ts instead, where cli.ts's own `import.meta.main` guard fires
 // because cli.ts is the directly executed entry. Bun is the bundled
-// dependency (node_modules/bun) when present, otherwise `bun` on PATH.
+// dependency (node_modules/bun, or the platform binary it installs) when one
+// runs, otherwise the first `bun` on PATH that runs.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -94,51 +95,70 @@ function launchOnBun() {
 // download all exist as files yet cannot run; without the probe the CLI would
 // fail later with an opaque spawn error. Under Node this costs one extra spawn
 // per invocation; the in-process Bun path skips it.
+//
+// WHY every candidate is probed, not just the first: when npm skips install
+// scripts, node_modules/bun/bin/bun.exe stays a stub that exits 1, and npx puts
+// that same stub first on PATH, ahead of the user's own Bun.
 function chooseBun(here) {
   const tried = [];
-  const bundled = findBundledBun(here);
-  if (bundled !== null) {
-    if (runsBun(bundled)) return { bun: bundled, tried };
-    tried.push("the bundled Bun (node_modules/bun)");
-  }
-  const onPath = findBunOnPath();
-  if (onPath !== null) {
-    if (runsBun(onPath)) return { bun: onPath, tried };
-    tried.push("bun on PATH");
+  const bundled = bundledBuns(here);
+  const onPath = bunsOnPath();
+  for (const [label, candidates] of [
+    ["the bundled Bun (node_modules/bun)", bundled],
+    ["bun on PATH", onPath],
+  ]) {
+    const bun = candidates.find(runsBun);
+    if (bun !== undefined) return { bun, tried };
+    if (candidates.length > 0) tried.push(label);
   }
   return { bun: null, tried };
 }
 
-function findBundledBun(here) {
-  const bundled = path.join(
-    here,
-    "..",
-    "node_modules",
-    "bun",
-    "bin",
-    "bun.exe",
-  );
-  if (isExecutableFile(bundled)) return bundled;
-
-  try {
-    const require = createRequire(import.meta.url);
-    const bunPackage = require.resolve("bun/package.json");
-    const resolved = path.join(path.dirname(bunPackage), "bin", "bun.exe");
-    if (isExecutableFile(resolved)) return resolved;
-  } catch {
-    // Not installed as a dependency; the caller falls back to PATH.
+function bundledBuns(here) {
+  const candidates = [
+    path.join(here, "..", "node_modules", "bun", "bin", "bun.exe"),
+  ];
+  const require = createRequire(import.meta.url);
+  const bunPackage = resolveFrom(require, "bun/package.json");
+  if (bunPackage !== null) {
+    candidates.push(path.join(path.dirname(bunPackage), "bin", "bun.exe"));
+    // The bun package's own dependencies hold the real binary, which its install
+    // script would have copied over the stub.
+    const fromBun = createRequire(bunPackage);
+    for (const name of platformPackages()) {
+      const found = resolveFrom(fromBun, `${name}/package.json`);
+      if (found !== null)
+        candidates.push(path.join(path.dirname(found), "bin", bunBinary()));
+    }
   }
-  return null;
+  return [...new Set(candidates)].filter(isExecutableFile);
 }
 
-function findBunOnPath() {
-  const binary = process.platform === "win32" ? "bun.exe" : "bun";
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    if (!dir) continue;
-    const candidate = path.join(dir, binary);
-    if (isExecutableFile(candidate)) return candidate;
+// glibc and musl are both listed on Linux: the probe rejects the wrong one.
+function platformPackages() {
+  const platform = process.platform === "win32" ? "windows" : process.platform;
+  const arch = process.arch === "arm64" ? "aarch64" : process.arch;
+  const name = `@oven/bun-${platform}-${arch}`;
+  return platform === "linux" ? [name, `${name}-musl`] : [name];
+}
+
+function resolveFrom(require, request) {
+  try {
+    return require.resolve(request);
+  } catch {
+    return null;
   }
-  return null;
+}
+
+function bunBinary() {
+  return process.platform === "win32" ? "bun.exe" : "bun";
+}
+
+function bunsOnPath() {
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  return [...new Set(dirs)]
+    .map((dir) => path.join(dir, bunBinary()))
+    .filter(isExecutableFile);
 }
 
 function runsBun(bun) {

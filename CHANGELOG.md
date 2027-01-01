@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A summary with many inline findings stays within GitHub's comment limit.** From about 60 findings the summary could pass 65,536 characters, which GitHub refuses. The hidden state block now shortens the text of advisory findings, first the ones whose own comment carries the full text. None of the review's findings is dropped, and blocking findings keep their full text, so a review with that many blocking findings can still be too long.
 - **A finding GitHub did not take as a comment is recorded as having none.** It is listed in the summary, but the state block still said it had a comment.
 - **A GitHub outage or rate limit while posting is now named.** The notice said `CRYSK-UNCLASSIFIED`; it now says `CRYSK-GITHUB-UNAVAILABLE` with the HTTP status, or the code for a refused token or permission.
+- **`npx crysk` works when npm skips install scripts.** npm 12 skips them unless a package is allowed, which leaves the bundled Bun as a stub that cannot run. Since `npx` puts that stub first on `PATH`, Crysk ended with `no working Bun` even on a machine with Bun installed. It now uses the Bun binary npm already downloaded, and otherwise tries every `bun` on `PATH` instead of only the first.
 
 ## [0.13.4] - 2026-12-10
 
