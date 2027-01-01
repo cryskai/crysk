@@ -240,7 +240,7 @@ test.skipIf(process.platform === "win32")(
     fakeBunOn(pathDir, "exit 1");
 
     const result = runLauncher([], {
-      PATH: `${pathDir}${path.delimiter}${path.dirname(NODE)}`,
+      PATH: `${pathDir}${path.delimiter}${nodeOnlyDir()}`,
     });
 
     const err = decode(result.stderr);
