@@ -240,7 +240,7 @@ test.skipIf(process.platform === "win32")(
     fakeBunOn(pathDir, "exit 1");
 
     const result = runLauncher([], {
-      PATH: `${pathDir}${path.delimiter}${path.dirname(NODE)}`,
+      PATH: `${pathDir}${path.delimiter}${nodeOnlyDir()}`,
     });
 
     const err = decode(result.stderr);
@@ -342,5 +342,67 @@ test.skipIf(process.platform === "win32")(
 
     expect(result.exitCode).not.toBe(0);
     expect(result.signalCode).toBe("SIGINT");
+  },
+);
+
+// npm can skip install scripts (npm 12 does unless the package is allowed), and then
+// node_modules/bun/bin/bun.exe stays a stub that exits 1. `npx` also puts the matching
+// node_modules/.bin/bun first on PATH, so the same stub hides the user's own Bun.
+test.skipIf(process.platform === "win32")(
+  "a broken Bun first on PATH does not hide a working one further along",
+  () => {
+    const stub = path.join(pkg, "node_modules", "bun", "bin", "bun.exe");
+    writeExecutable(stub, "exit 1");
+    const npxBin = path.join(pkg, "node_modules", ".bin");
+    mkdirSync(npxBin);
+    symlinkSync(stub, path.join(npxBin, "bun"));
+    const pathDir = path.join(tmp, "path-bin");
+    fakeBunOn(pathDir, 'echo "PATHBUN $@"');
+
+    const result = runLauncher(["x"], {
+      PATH: [npxBin, pathDir, path.dirname(NODE)].join(path.delimiter),
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(decode(result.stdout)).toContain(
+      `PATHBUN ${path.join(pkg, "src", "cli.ts")} x`,
+    );
+  },
+);
+
+// Both layouts a package manager can leave: hoisted beside bun (npm), or reachable only
+// from the bun package itself (nested, as pnpm does).
+test
+  .skipIf(process.platform !== "darwin" && process.platform !== "linux")
+  .each([
+    ["hoisted", ["node_modules"]],
+    ["nested", ["node_modules", "bun", "node_modules"]],
+  ])(
+  "a bundled Bun whose install script never ran is replaced by its %s platform binary",
+  (_layout, modules) => {
+    const bunPackage = path.join(pkg, "node_modules", "bun");
+    writeExecutable(path.join(bunPackage, "bin", "bun.exe"), "exit 1");
+    writeFileSync(
+      path.join(bunPackage, "package.json"),
+      JSON.stringify({ name: "bun" }),
+    );
+    const arch = process.arch === "arm64" ? "aarch64" : process.arch;
+    const name = `bun-${process.platform}-${arch}`;
+    const platformPackage = path.join(pkg, ...modules, "@oven", name);
+    writeExecutable(
+      path.join(platformPackage, "bin", "bun"),
+      'echo "PLATFORMBUN $@"',
+    );
+    writeFileSync(
+      path.join(platformPackage, "package.json"),
+      JSON.stringify({ name: `@oven/${name}` }),
+    );
+
+    const result = runLauncher(["x"], { PATH: nodeOnlyDir() });
+
+    expect(result.exitCode).toBe(0);
+    expect(decode(result.stdout)).toContain(
+      `PLATFORMBUN ${path.join(pkg, "src", "cli.ts")} x`,
+    );
   },
 );
