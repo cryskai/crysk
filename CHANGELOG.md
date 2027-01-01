@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2027-01-01
+
 ### Added
 
 - **`check_findings`: one check of every finding, in the refuter's place.** Off by default, and only on the `claude` profile. A Sonnet session reads the change and every finding about to post, and answers whether it is true, whether the change caused it and how much it matters. Minor and pre-existing findings are listed in the summary instead of getting a comment. A severe finding is never removed: one the check cannot confirm posts as advisory, with the reason. See [The finding check](docs/configuration.md#the-finding-check).
@@ -1456,7 +1458,8 @@ above). `0.1.0` below was originally published as `v1.0.0`._
 - **Spend & Size Safety Gates**: Automated budget guards (`max-changed-lines`, `max-changed-files`, `budget-usd`) skipping oversized or cost-prohibitive PRs cleanly with explicit skip status annotations.
 - **CI Automated Scaffolding**: `pr-hero setup --ci` and `pr-hero ci init` commands generating byte-accurate `.github/workflows/pr-hero.yml` configurations, complemented by the `pr-hero-ci-setup` agent skill.
 
-[Unreleased]: https://github.com/cryskai/crysk/compare/v0.13.4...HEAD
+[Unreleased]: https://github.com/cryskai/crysk/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/cryskai/crysk/compare/v0.13.4...v0.14.0
 [0.13.4]: https://github.com/cryskai/crysk/compare/v0.13.3...v0.13.4
 [0.13.3]: https://github.com/cryskai/crysk/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/cryskai/crysk/compare/v0.13.1...v0.13.2
