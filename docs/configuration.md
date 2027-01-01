@@ -284,8 +284,8 @@ sends those doubts through the finding check. It needs `check_findings` and does
   and it is deleted when the check ends. A library that cannot be downloaded is skipped.
 - **The names of those libraries are sent to the public registries**, `registry.npmjs.org`, `pypi.org` with
   its download host `files.pythonhosted.org`, `proxy.golang.org` and `codeload.github.com`. Leave this off if your project's private package names must not leave your network.
-- `pipeline.json` records under `finding_check.suspicions` how many were asked, how many were confirmed and which libraries
-  were read.
+- `pipeline.json` records under `finding_check.suspicions` how many were asked, how many were confirmed, how many of
+  those repeated another hunter's comment and were left out, and which libraries were read.
 
 ### What changed from `routing`
 

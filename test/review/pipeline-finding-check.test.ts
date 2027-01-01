@@ -652,6 +652,7 @@ describe("suspicions: what a hunter could not settle", () => {
     expect((await recordOf(input.runDir)).suspicions).toEqual({
       asked: 1,
       confirmed: 1,
+      repeated: 0,
       libraries: [],
     });
     expect(
@@ -752,6 +753,7 @@ describe("suspicions: what a hunter could not settle", () => {
     expect((await recordOf(input.runDir)).suspicions).toMatchObject({
       asked: 2,
       confirmed: 1,
+      repeated: 1,
     });
   });
 
@@ -992,6 +994,29 @@ describe("libraries: what the check has to read to answer", () => {
       unanswered: 1,
       suspicions: { asked: 1, confirmed: 0 },
     });
+  });
+
+  test("a download that outlives the ceiling starts no session and leaves no folder", async () => {
+    const input = await makeInput({
+      ...BOTH_ON,
+      pipelineTimeoutMs: 60,
+      ceilingGraceMs: 20,
+    });
+    const before = unpacked();
+    const runner = new FakeStepRunner({
+      ...withSuspicions([severe()], [suspicion(named)]),
+      "finding-check": checker(),
+    });
+    await runPipeline(input, {
+      runner,
+      fetchLibrary: async () => {
+        await Bun.sleep(150);
+        return source();
+      },
+    });
+    await Bun.sleep(200);
+    expect(runner.names("finding-check-")).toEqual([]);
+    expect(unpacked()).toEqual(before);
   });
 
   test("with nowhere to unpack, the check answers without the source", async () => {

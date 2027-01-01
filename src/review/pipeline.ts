@@ -1493,7 +1493,14 @@ interface FindingCheckRecord {
   checked: number;
   unanswered: number;
   // Only on a run that asked the hunters for suspicions.
-  suspicions?: { asked: number; confirmed: number; libraries: string[] };
+  // `repeated`: confirmed too, and left out because another hunter's comment
+  // says the same.
+  suspicions?: {
+    asked: number;
+    confirmed: number;
+    repeated: number;
+    libraries: string[];
+  };
   // Only on a run that let the check name libraries: claims it could not settle
   // without one, how many the second look settled, and what was read.
   libraries?: { doubted: number; settled: number; read: string[] };
@@ -3739,7 +3746,9 @@ function toldTwice(
 }
 
 async function removeLibraries(state: RunState): Promise<void> {
-  for (const dir of state.libraryDirs.splice(0)) {
+  // The list is kept: a download that outlives the run's ceiling writes its
+  // folder again, and its own cleanup has to find it.
+  for (const dir of state.libraryDirs) {
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -3834,6 +3843,7 @@ async function runFindingCheck(
       isWorthAComment(state.findingChecks.get(f.id)),
     );
     state.confirmedSuspicions = [];
+    let repeated = 0;
     for (const { id, suspicion } of suspicions) {
       const finding = confirmedSuspicion(
         id,
@@ -3841,7 +3851,10 @@ async function runFindingCheck(
         state.findingChecks.get(id),
       );
       if (finding === undefined) continue;
-      if (posted.some((other) => toldTwice(suspicion, other))) continue;
+      if (posted.some((other) => toldTwice(suspicion, other))) {
+        repeated += 1;
+        continue;
+      }
       posted.push({ ...suspicion, claim: suspicion.suspicion });
       state.confirmedSuspicions.push(finding);
     }
@@ -3849,6 +3862,7 @@ async function runFindingCheck(
       record.suspicions = {
         asked: suspicions.length,
         confirmed: state.confirmedSuspicions.length,
+        repeated,
         libraries: [...libraries.keys()],
       };
     }
@@ -3970,7 +3984,7 @@ async function runFindingCheck(
     libraries = await fetchSources(
       state.suspicions.flatMap((s) => s.libraries),
     );
-    await ask(claims, libraries, seat.libraries);
+    if (!state.ceilingFired) await ask(claims, libraries, seat.libraries);
     if (seat.libraries) {
       settle();
       // A second look at the claims the check could not settle without a
