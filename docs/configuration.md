@@ -177,7 +177,8 @@ it runs on, in the order to try them:
 With no `models` at all, each step runs its [profile](#profiles)'s model. Under `claude`, the default, that is the model its prompt declares, as `claude:<alias>-latest`: the
 general hunter declares `opus`, the consolidation pass `sonnet`, the refuter `opus`, the summarizer
 `haiku`. A `hunter.<key>` that no hunter of the review declares fails when the plan is built, so a typo never
-goes unnoticed (the roles of removed hunters, above, are the exception).
+goes unnoticed. The exceptions are the roles of removed hunters, above, and `hunter.whole-change` in a review that does
+not run [the second hunter](#the-second-hunter): each is ignored with one warning.
 
 **Which model a step runs on**, highest first: `--model` (one model for every step but the judge, no
 fallbacks); `models[role]`; `models.default`; the prompt's own model.

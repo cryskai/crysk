@@ -1234,6 +1234,8 @@ export function renderRereviewClosedComment(input: {
   totalFindings: number;
   // The ones the summary only lists: minor, or there before the change.
   minorFindings: number;
+  // The ones `post_min_severity` keeps off the pull request.
+  belowFloor: number;
   runStatus: RunStatus;
   summaryUrl: string | undefined;
 }): string {
@@ -1266,6 +1268,10 @@ export function renderRereviewClosedComment(input: {
   } else if (input.minorFindings > 0) {
     lines.push(
       `Nothing new was posted in this pass; the summary lists ${plural(input.minorFindings, "minor or pre-existing finding")}.`,
+    );
+  } else if (input.belowFloor > 0) {
+    lines.push(
+      `Nothing was posted in this pass: ${plural(input.belowFloor, "finding")} below \`post_min_severity\`.`,
     );
   } else if (complete) {
     lines.push("No findings in this pass.");

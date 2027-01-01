@@ -4191,6 +4191,7 @@ export async function postInlineFindings(input: {
           newPosted: reachedIds.size,
           totalFindings: postedDoc.findings.length,
           minorFindings: minor.length,
+          belowFloor,
           runStatus: doc.run_status,
           summaryUrl:
             webUrl === undefined

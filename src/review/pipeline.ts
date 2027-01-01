@@ -5,7 +5,8 @@
 // the hunts and the refutation themselves.
 
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, mkdir, realpath, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   type MaterialityVerdict,
@@ -116,7 +117,13 @@ import {
   type RunSummary,
   type SkillOutput,
 } from "#review/findings";
-import { type FetchLike, fetchLibraries } from "#review/library-source";
+import {
+  type FetchLike,
+  fetchLibraries,
+  type LibraryRef,
+  libraryLabel,
+  MAX_LIBRARIES,
+} from "#review/library-source";
 import {
   applyMaterialityVerdicts,
   codeWindow,
@@ -3708,17 +3715,18 @@ function collectSuspicions(
   }
 }
 
-// The dedupe's own test for one defect told twice (review/dedupe.ts), with the
-// path for the symbol a suspicion does not carry.
-function sameClaim(
+// The dedupe's own test for one defect told by two hunters (review/dedupe.ts),
+// with the path for the symbol a suspicion does not carry.
+function toldTwice(
   doubt: HunterSuspicion,
-  other: { path: string; line: number },
-  claim: string,
+  other: { path: string; line: number; claim: string; hunter: string },
 ): boolean {
   return (
+    doubt.hunter !== other.hunter &&
     doubt.path === other.path &&
     Math.abs(doubt.line - other.line) <= DEDUPE_SYMBOL_LINE_WINDOW &&
-    claimSimilarity(doubt.suspicion, claim) >= DEDUPE_CLAIM_OVERLAP_THRESHOLD
+    claimSimilarity(doubt.suspicion, other.claim) >=
+      DEDUPE_CLAIM_OVERLAP_THRESHOLD
   );
 }
 
@@ -3754,15 +3762,7 @@ async function runFindingCheck(
     0,
     ...(state.survivors ?? []).map((s) => Number(s.id.slice(1)) || 0),
   );
-  // The hunters do not see each other: one can report what another only doubts.
-  const doubts = state.suspicions.filter(
-    (s, i) =>
-      !(state.survivors ?? []).some((f) => sameClaim(s, f, f.claim)) &&
-      !state.suspicions
-        .slice(0, i)
-        .some((other) => sameClaim(s, other, other.suspicion)),
-  );
-  const suspicions = doubts.map((suspicion, i) => ({
+  const suspicions = state.suspicions.map((suspicion, i) => ({
     suspicion,
     id: `F${String(taken + i + 1).padStart(3, "0")}`,
   }));
@@ -3777,12 +3777,63 @@ async function runFindingCheck(
   ];
   if (claims.length === 0) return;
   emit(deps, { kind: "finding-check-started", findings: claims.length });
-  const librariesDir = path.join(input.runDir, "libraries");
-  const libraries = await fetchLibraries(
-    doubts.flatMap((s) => s.libraries),
-    librariesDir,
-    deps.fetchLibrary ?? fetch,
+  // Outside the run dir, which CI uploads: third-party source has no place in a
+  // run's artifacts, not even when the run is cut short.
+  const librariesDir = await realpath(
+    await mkdtemp(path.join(tmpdir(), "crysk-libraries-")),
   );
+  // One budget for the whole review, whoever asks.
+  let librariesLeft = MAX_LIBRARIES;
+  const fetchSources = (refs: readonly LibraryRef[], folder: string) => {
+    const wanted = [
+      ...new Map(refs.map((ref) => [libraryLabel(ref), ref])).values(),
+    ].slice(0, librariesLeft);
+    librariesLeft -= wanted.length;
+    return fetchLibraries(
+      wanted,
+      path.join(librariesDir, folder),
+      deps.fetchLibrary ?? fetch,
+    );
+  };
+  let libraries: ReadonlyMap<string, string> = new Map();
+  // What the answers so far amount to. Run after each round, so that a ceiling
+  // during the next one ends the run with a true record.
+  const settle = (): Finding[] => {
+    const lost = findings.filter((f) => !state.findingChecks.has(f.id));
+    record.checked = findings.length - lost.length;
+    record.unanswered = lost.length;
+    // The hunters do not see each other, so one can report what another only
+    // doubts. Compared after the answers and never before: a doubt nobody
+    // settled must not be dropped for resembling something, and a finding the
+    // check contradicted stands for nothing.
+    const posted: {
+      path: string;
+      line: number;
+      claim: string;
+      hunter: string;
+    }[] = findings.filter((f) => state.findingChecks.get(f.id)?.holds !== "no");
+    state.confirmedSuspicions = [];
+    for (const { id, suspicion } of suspicions) {
+      const finding = confirmedSuspicion(
+        id,
+        suspicion,
+        state.findingChecks.get(id),
+      );
+      if (finding === undefined) continue;
+      if (posted.some((other) => toldTwice(suspicion, other))) continue;
+      posted.push({ ...suspicion, claim: suspicion.suspicion });
+      state.confirmedSuspicions.push(finding);
+    }
+    if (seat.suspicions) {
+      record.suspicions = {
+        asked: suspicions.length,
+        confirmed: state.confirmedSuspicions.length,
+        libraries: [...libraries.keys()],
+      };
+    }
+    record.duration_ms = Date.now() - startedAt;
+    return lost;
+  };
 
   const raw = await Bun.file(seat.promptPath).text();
   const agent = parseAgentSource(raw);
@@ -3882,45 +3933,43 @@ async function runFindingCheck(
       }
     }
   };
-  await ask(claims, libraries, seat.libraries);
-  if (seat.libraries) {
-    // A second look at the claims the check could not settle without a
-    // library. Whatever fails here, the first answer stands.
-    const doubted = claims.filter(
-      (claim) => answers.get(claim.id)?.libraries !== undefined,
+  try {
+    libraries = await fetchSources(
+      state.suspicions.flatMap((s) => s.libraries),
+      "named",
     );
-    const read = await fetchLibraries(
-      doubted.flatMap((claim) => answers.get(claim.id)?.libraries ?? []),
-      path.join(librariesDir, "asked"),
-      deps.fetchLibrary ?? fetch,
-    );
-    if (read.size > 0) await ask(doubted, read, false);
-    record.libraries = {
-      doubted: doubted.length,
-      settled: doubted.filter(
-        (claim) => answers.get(claim.id)?.holds !== "unsure",
-      ).length,
-      read: [...read.keys()],
-    };
+    await ask(claims, libraries, seat.libraries);
+    if (seat.libraries) {
+      settle();
+      // A second look at the claims the check could not settle without a
+      // library. Whatever fails here, the first answer stands.
+      const doubted = claims.filter(
+        (claim) => answers.get(claim.id)?.libraries !== undefined,
+      );
+      const refs = doubted.flatMap(
+        (claim) => answers.get(claim.id)?.libraries ?? [],
+      );
+      const named = new Set(refs.map(libraryLabel));
+      const read = new Map([
+        ...[...libraries].filter(([label]) => named.has(label)),
+        ...(await fetchSources(
+          refs.filter((ref) => !libraries.has(libraryLabel(ref))),
+          "asked",
+        )),
+      ]);
+      if (read.size > 0) await ask(doubted, read, false);
+      record.libraries = {
+        doubted: doubted.length,
+        settled: doubted.filter(
+          (claim) => answers.get(claim.id)?.holds !== "unsure",
+        ).length,
+        read: [...read.keys()],
+      };
+    }
+  } finally {
+    await rm(librariesDir, { recursive: true, force: true });
   }
-  // Third-party source has no place in a run's artifacts.
-  await rm(librariesDir, { recursive: true, force: true });
-  const lost = findings.filter((f) => !state.findingChecks.has(f.id));
-  record.checked = findings.length - lost.length;
-  record.unanswered = lost.length;
-  state.confirmedSuspicions = suspicions
-    .map(({ id, suspicion }) =>
-      confirmedSuspicion(id, suspicion, state.findingChecks.get(id)),
-    )
-    .filter((finding) => finding !== undefined);
-  if (seat.suspicions) {
-    record.suspicions = {
-      asked: suspicions.length,
-      confirmed: state.confirmedSuspicions.length,
-      libraries: [...libraries.keys()],
-    };
-  }
-  record.duration_ms = Date.now() - startedAt;
+  const lost = settle();
   const owed = owedCheckIds(state, state.survivors ?? []);
   if (lost.some((f) => owed.has(f.id))) state.partial = true;
   state.perAgent[FINDING_CHECK_AGENT] = usage

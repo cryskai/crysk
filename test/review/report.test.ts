@@ -2965,13 +2965,14 @@ test("a partial review with only minor findings does not say nothing was reporte
 });
 
 describe("renderRereviewClosedComment", () => {
-  const closing = (minorFindings: number, totalFindings = 0) =>
+  const closing = (minorFindings: number, totalFindings = 0, belowFloor = 0) =>
     renderRereviewClosedComment({
       headSha: "4609456d00",
       delta: { previousHeadSha: undefined } as never,
       newPosted: 0,
       totalFindings,
       minorFindings,
+      belowFloor,
       runStatus: "complete",
       summaryUrl: undefined,
     });
@@ -2980,6 +2981,8 @@ describe("renderRereviewClosedComment", () => {
     expect(closing(2)).not.toContain("No findings in this pass");
     expect(closing(0)).toContain("No findings in this pass.");
     expect(closing(2, 1)).toContain("already on the PR were kept");
+    expect(closing(0, 0, 1)).toContain("1 finding below `post_min_severity`");
+    expect(closing(0, 0, 1)).not.toContain("No findings in this pass");
   });
 });
 

@@ -661,30 +661,69 @@ describe("suspicions: what a hunter could not settle", () => {
     expect(existsSync(path.join(input.runDir, "libraries"))).toBe(false);
   });
 
-  test("a doubt another hunter already reported is not asked about, nor posted twice", async () => {
+  const told = {
+    ...doubt,
+    line: 14,
+    suspicion:
+      "the cached width may be scaled by the device pixel ratio twice and " +
+      "end up at double its size on retina screens",
+  };
+  // One hunter reports, the other one only doubts.
+  const twoHunters = (findings: DraftFinding[], suspicions: unknown) => ({
+    ...hunters(findings),
+    "hunter-resilience": (spec: StepSpec) =>
+      parsed(spec, JSON.stringify({ findings: [], suspicions })),
+  });
+
+  test("a doubt another hunter reported is checked, and posted once", async () => {
     const input = await makeInput(SUSPICIONS_ON);
-    const told = {
-      ...doubt,
-      line: 14,
-      suspicion:
-        "the cached width may be scaled by the device pixel ratio twice and " +
-        "end up at double its size on retina screens",
-    };
     const events: PipelineProgressEvent[] = [];
+    const urls: string[] = [];
     const runner = new FakeStepRunner({
-      ...withDoubts([severe()], [told, doubt]),
+      ...twoHunters([severe()], [told, doubt]),
       "finding-check": checker(),
     });
     const { skillOutput } = await runPipeline(input, {
       runner,
-      fetchLibrary: offline,
+      fetchLibrary: async (url) => {
+        urls.push(url);
+        return offline();
+      },
       onProgress: (event) => events.push(event),
     });
     expect(skillOutput.findings.map((f) => f.line)).toEqual([10, 70]);
+    // Its library still serves the finding it repeats.
+    expect(urls).toHaveLength(1);
     // The progress lines count the same claims at both ends.
     expect(
       events.filter((e) => e.kind.startsWith("finding-check-")),
-    ).toMatchObject([{ findings: 2 }, { checked: 2, unanswered: 0 }]);
+    ).toMatchObject([{ findings: 3 }, { checked: 3, unanswered: 0 }]);
+    expect((await recordOf(input.runDir)).suspicions).toMatchObject({
+      asked: 2,
+      confirmed: 1,
+    });
+  });
+
+  test("a doubt is not a repeat of its own hunter's finding, nor of one the check contradicted", async () => {
+    const own = await makeInput(SUSPICIONS_ON);
+    const first = await runPipeline(own, {
+      runner: new FakeStepRunner({
+        ...withDoubts([severe()], [told]),
+        "finding-check": checker(),
+      }),
+      fetchLibrary: offline,
+    });
+    expect(first.skillOutput.findings.map((f) => f.line)).toEqual([10, 14]);
+
+    const contradicted = await makeInput(SUSPICIONS_ON);
+    const second = await runPipeline(contradicted, {
+      runner: new FakeStepRunner({
+        ...twoHunters([severe({ severity: "WARNING" })], [told]),
+        "finding-check": checker({ [CLAIMS.width]: { holds: "no" } }),
+      }),
+      fetchLibrary: offline,
+    });
+    expect(second.skillOutput.findings.map((f) => f.line)).toEqual([14]);
   });
 
   test("off: the hunter is not asked and a volunteered one is ignored", async () => {
@@ -781,21 +820,37 @@ describe("libraries: what the check has to read to answer", () => {
     }
   });
 
-  test("a ceiling during the download keeps the answers already in", async () => {
+  const other = severe({
+    id: "REL-3",
+    line: 400,
+    symbol: "export",
+    claim: CLAIMS.exporter,
+    dedupe_key: "src/app.ts:export:1",
+  });
+  const BOTH_ON = {
+    findingCheck: { ...LIBRARIES_ON.findingCheck, suspicions: true },
+  };
+  const withSuspicions = (findings: DraftFinding[], suspicions: unknown) => ({
+    ...hunters(findings),
+    "hunter-resilience": (spec: StepSpec) =>
+      parsed(spec, JSON.stringify({ findings: [], suspicions })),
+  });
+  const suspicion = (libraries: unknown[]) => ({
+    path: "src/app.ts",
+    line: 900,
+    suspicion: "the retry loop may never stop when the server answers 429",
+    settles: "whether the client caps retries",
+    libraries,
+  });
+
+  test("a ceiling during the download keeps every answer already in", async () => {
     const input = await makeInput({
-      ...LIBRARIES_ON,
+      ...BOTH_ON,
       pipelineTimeoutMs: 150,
       ceilingGraceMs: 20,
     });
-    const other = severe({
-      id: "REL-3",
-      line: 400,
-      symbol: "export",
-      claim: CLAIMS.exporter,
-      dedupe_key: "src/app.ts:export:1",
-    });
     const runner = new FakeStepRunner({
-      ...hunters([severe(), other]),
+      ...withSuspicions([severe(), other], [suspicion([])]),
       "finding-check": twoLooks(checker()),
     });
     const { skillOutput } = await runPipeline(input, {
@@ -804,11 +859,74 @@ describe("libraries: what the check has to read to answer", () => {
     });
     expect(skillOutput.run_status).toBe("partial");
     expect(
-      skillOutput.findings.map((f) => [f.claim, f.tier, f.check?.holds]),
+      skillOutput.findings.map((f) => [f.line, f.tier, f.check?.holds]),
     ).toEqual([
-      [CLAIMS.width, "advisory", "unsure"],
-      [CLAIMS.exporter, "blocking", "yes"],
+      [10, "advisory", "unsure"],
+      [400, "blocking", "yes"],
+      [900, "advisory", "yes"],
     ]);
+    expect(await recordOf(input.runDir)).toMatchObject({
+      checked: 2,
+      unanswered: 0,
+      suspicions: { asked: 1, confirmed: 1 },
+    });
+    // Whatever the download leaves behind is not in what CI uploads.
+    expect(existsSync(path.join(input.runDir, "libraries"))).toBe(false);
+  });
+
+  test("the hunters' libraries and the check's share one budget, and one copy", async () => {
+    const input = await makeInput(BOTH_ON);
+    const urls: string[] = [];
+    const eight = Array.from({ length: 8 }, (_, i) => ({
+      ecosystem: "npm",
+      name: i === 0 ? "lister" : `lib-${i}`,
+      version: "2.1.0",
+    }));
+    const runner = new FakeStepRunner({
+      ...withSuspicions([severe()], [suspicion(eight)]),
+      "finding-check": (spec: StepSpec) =>
+        spec.name === "finding-check-1"
+          ? checker({
+              [CLAIMS.width]: {
+                holds: "unsure",
+                libraries: [
+                  ...named,
+                  { ecosystem: "npm", name: "ninth", version: "1.0.0" },
+                ],
+              } as Partial<FindingCheck>,
+            })(spec)
+          : checker()(spec),
+    });
+    await runPipeline(input, {
+      runner,
+      fetchLibrary: async (url) => {
+        urls.push(url);
+        return source();
+      },
+    });
+    expect(urls).toHaveLength(8);
+    expect(urls.join()).not.toContain("ninth");
+    // The one it already had is read again without a second download.
+    expect((await recordOf(input.runDir)).libraries).toMatchObject({
+      read: ["npm lister@2.1.0"],
+    });
+  });
+
+  test("the source is unpacked outside the run folder and gone when the check ends", async () => {
+    const input = await makeInput(LIBRARIES_ON);
+    let folder = "";
+    const runner = new FakeStepRunner({
+      ...hunters([severe()]),
+      "finding-check": twoLooks((spec) => {
+        folder = /npm lister@2\.1\.0: (\S+)/.exec(spec.prompt)?.[1] ?? "";
+        expect(existsSync(path.join(folder, "package/index.js"))).toBe(true);
+        return checker()(spec);
+      }),
+    });
+    await runPipeline(input, { runner, fetchLibrary: source });
+    expect(folder).not.toBe("");
+    expect(folder.startsWith(input.runDir)).toBe(false);
+    expect(existsSync(folder)).toBe(false);
   });
 
   test("off, the check is not told it may ask, and a volunteered name fetches nothing", async () => {
