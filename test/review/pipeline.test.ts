@@ -2436,6 +2436,8 @@ describe("assembly", () => {
         materiality_gate: "default" as const,
         check_findings: "default" as const,
         check_suspicions: "default" as const,
+        check_libraries: "default" as const,
+        second_hunter: "default" as const,
       },
       global_present: true,
     };

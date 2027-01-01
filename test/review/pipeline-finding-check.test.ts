@@ -602,3 +602,105 @@ describe("suspicions: what a hunter could not settle", () => {
     expect(runner.specs[0]?.prompt).not.toContain("suspicions");
   });
 });
+
+describe("libraries: what the check has to read to answer", () => {
+  const LIBRARIES_ON = {
+    findingCheck: { ...CHECK_ON.findingCheck, libraries: true },
+  };
+  const named = [{ ecosystem: "npm", name: "lister", version: "2.1.0" }];
+  const source = async () =>
+    new Response(
+      Bun.gzipSync(
+        await new Bun.Archive({ "package/index.js": "// pages" }).bytes(),
+      ) as BodyInit,
+    );
+  // The first session doubts the width claim and names its library; the next
+  // one, with the source, answers `second`.
+  const twoLooks =
+    (second: (spec: StepSpec) => StepResult) => (spec: StepSpec) =>
+      spec.name === "finding-check-1"
+        ? checker({
+            [CLAIMS.width]: {
+              holds: "unsure",
+              libraries: named,
+            } as Partial<FindingCheck>,
+          })(spec)
+        : second(spec);
+
+  test("a doubt about a library is asked again with its source and can block", async () => {
+    const input = await makeInput(LIBRARIES_ON);
+    const runner = new FakeStepRunner({
+      ...hunters([severe(), lesser()]),
+      "finding-check": twoLooks(checker()),
+    });
+    const { skillOutput } = await runPipeline(input, {
+      runner,
+      fetchLibrary: source,
+    });
+
+    const [first, second] = runner.specs.filter((s) =>
+      s.name.startsWith("finding-check-"),
+    );
+    expect(first?.prompt).toContain('"libraries"');
+    // Only the doubted claim, with the folder to read and no third round.
+    expect(second?.prompt).toContain(CLAIMS.width);
+    expect(second?.prompt).not.toContain(CLAIMS.exporter);
+    expect(second?.prompt).toContain("npm lister@2.1.0: ");
+    expect(second?.prompt).not.toContain('add to\nthat verdict "libraries"');
+    expect(runner.names("finding-check-")).toHaveLength(2);
+    expect(skillOutput.findings[0]?.tier).toBe("blocking");
+    expect(skillOutput.findings[0]?.check).toEqual(yes);
+    expect((await recordOf(input.runDir)).libraries).toEqual({
+      doubted: 1,
+      settled: 1,
+      read: ["npm lister@2.1.0"],
+    });
+    expect(existsSync(path.join(input.runDir, "libraries"))).toBe(false);
+  });
+
+  test("a library that cannot be fetched, or a second look that dies, keeps the first answer", async () => {
+    const missing = async () => new Response("", { status: 404 });
+    for (const [fetchLibrary, sessions] of [
+      [missing, 1],
+      [source, 2],
+    ] as const) {
+      const input = await makeInput(LIBRARIES_ON);
+      const runner = new FakeStepRunner({
+        ...hunters([severe()]),
+        "finding-check": twoLooks(failed),
+      });
+      const { skillOutput } = await runPipeline(input, {
+        runner,
+        fetchLibrary,
+      });
+      expect(runner.names("finding-check-")).toHaveLength(sessions);
+      expect(skillOutput.findings[0]?.tier).toBe("advisory");
+      // The question never reaches the finding, only the verdict does.
+      expect(skillOutput.findings[0]?.check).toEqual({
+        ...yes,
+        holds: "unsure",
+      });
+      expect(skillOutput.run_status).toBe("complete");
+    }
+  });
+
+  test("off, the check is not told it may ask, and a volunteered name fetches nothing", async () => {
+    const input = await makeInput(CHECK_ON);
+    const runner = new FakeStepRunner({
+      ...hunters([severe()]),
+      "finding-check": twoLooks(checker()),
+    });
+    let fetched = 0;
+    await runPipeline(input, {
+      runner,
+      fetchLibrary: async () => {
+        fetched += 1;
+        return source();
+      },
+    });
+    expect(runner.names("finding-check-")).toEqual(["finding-check-1"]);
+    expect(runner.specs.at(-1)?.prompt).not.toContain("npm|pypi|go|github");
+    expect(fetched).toBe(0);
+    expect("libraries" in (await recordOf(input.runDir))).toBe(false);
+  });
+});

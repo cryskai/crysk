@@ -10,7 +10,9 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync, inflateRawSync } from "node:zlib";
 
-const ECOSYSTEMS = ["npm", "pypi", "go"] as const;
+// `github` is for what a project pins by tag or commit and no registry carries:
+// an action, a vendored kernel, a tool built at image time.
+const ECOSYSTEMS = ["npm", "pypi", "go", "github"] as const;
 
 export interface LibraryRef {
   ecosystem: (typeof ECOSYSTEMS)[number];
@@ -22,15 +24,19 @@ export const MAX_LIBRARIES = 8;
 const FETCH_TIMEOUT_MS = 30_000;
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 const MAX_UNPACKED_BYTES = 100 * 1024 * 1024;
-const MAX_FILES = 10_000;
+const MAX_FILES = 20_000;
 
 const NAME: Record<LibraryRef["ecosystem"], RegExp> = {
   npm: /^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i,
   pypi: /^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$/i,
   go: /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(\/[a-z0-9_~-][a-z0-9._~-]*)*$/i,
+  github: /^[a-z0-9][a-z0-9-]*\/[a-z0-9_-][a-z0-9._-]*$/i,
 };
 // An exact version: a range (`^2.1.5`) names no single source.
 const VERSION = /^v?\d[0-9a-z.+-]*$/i;
+// A tag or a commit. A digit is required so that a branch (`main`), which also
+// names no single source, is refused.
+const GIT_REF = /^(?=.*\d)[0-9a-z][0-9a-z._@+-]*$/i;
 
 export function parseLibraryRef(raw: unknown): LibraryRef | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
@@ -43,7 +49,8 @@ export function parseLibraryRef(raw: unknown): LibraryRef | undefined {
     !NAME[known].test(name) ||
     typeof version !== "string" ||
     version.length > 100 ||
-    !VERSION.test(version)
+    !(known === "github" ? GIT_REF : VERSION).test(version) ||
+    version.includes("..")
   ) {
     return undefined;
   }
@@ -117,6 +124,12 @@ async function download(
         ),
       );
     }
+    case "github":
+      return untar(
+        await get(
+          `https://codeload.github.com/${name}/tar.gz/${encodeURIComponent(version)}`,
+        ),
+      );
   }
 }
 

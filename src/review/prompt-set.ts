@@ -31,6 +31,7 @@ export const ENGINE_PROMPT_FILES = [
   "materiality.md",
   "finding-check.md",
   "verifier.md",
+  "whole-change.md",
 ] as const;
 export type EnginePromptFile = (typeof ENGINE_PROMPT_FILES)[number];
 

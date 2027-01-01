@@ -17,6 +17,9 @@ import findingCheckPrompt from "../prompts/finding-check.md" with {
 import materialityPrompt from "../prompts/materiality.md" with { type: "file" };
 import summarizerPrompt from "../prompts/summarizer.md" with { type: "file" };
 import verifierPrompt from "../prompts/verifier.md" with { type: "file" };
+import wholeChangePrompt from "../prompts/whole-change.md" with {
+  type: "file",
+};
 import generalPlaybook from "../skill-content/crysk/playbook.md" with {
   type: "file",
 };
@@ -81,6 +84,7 @@ export const FINDING_CHECK_PROMPT_PATH = findingCheckPrompt;
 export const MATERIALITY_PROMPT_PATH = materialityPrompt;
 export const SUMMARIZER_PROMPT_PATH = summarizerPrompt;
 export const VERIFIER_PROMPT_PATH = verifierPrompt;
+export const WHOLE_CHANGE_PROMPT_PATH = wholeChangePrompt;
 
 export const TRIAGE_SKILL_FILES: Record<string, string> = {
   "SKILL.md": triageSkill,

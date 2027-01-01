@@ -14,6 +14,7 @@ import {
   SUMMARIZER_PROMPT_PATH,
   TRIAGE_SKILL_FILES,
   VERIFIER_PROMPT_PATH,
+  WHOLE_CHANGE_PROMPT_PATH,
 } from "./asset-manifest";
 
 export type AssetMode = "dev" | "npm" | "compiled";
@@ -27,6 +28,7 @@ export interface EngineAssets {
   materialityPromptPath: string;
   summarizerPromptPath: string;
   verifierPromptPath: string;
+  wholeChangePromptPath: string;
   triageSkillFiles: Record<string, string>; // logical filename → path, from the manifest
   ciSetupSkillFiles: Record<string, string>; // logical filename → path, from the manifest
   prSkillFiles: Record<string, string>; // logical filename → path, from the manifest
@@ -123,6 +125,7 @@ export function resolveEngineAssets(): EngineAssets {
     materialityPromptPath: resolveBundledFilePath(MATERIALITY_PROMPT_PATH),
     summarizerPromptPath: resolveBundledFilePath(SUMMARIZER_PROMPT_PATH),
     verifierPromptPath: resolveBundledFilePath(VERIFIER_PROMPT_PATH),
+    wholeChangePromptPath: resolveBundledFilePath(WHOLE_CHANGE_PROMPT_PATH),
     triageSkillFiles: resolveBundledFileMap(TRIAGE_SKILL_FILES),
     ciSetupSkillFiles: resolveBundledFileMap(CI_SETUP_SKILL_FILES),
     prSkillFiles: resolveBundledFileMap(PR_SKILL_FILES),

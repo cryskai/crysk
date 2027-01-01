@@ -240,6 +240,37 @@ it. It was not measured on `openai`, so there, and in a review with no step on C
 refuter runs. Re-review checks of earlier findings and `/crysk recheck` still use the refuter's model. The key follows
 the rule of `materiality_gate`: a repo file cannot switch it on over a global `false`.
 
+### Library source for the check
+
+`"check_libraries": true` lets the finding check read the libraries a claim depends on. It needs `check_findings` and
+does nothing without it. It is off by default.
+
+- The reviewed checkout has no dependencies installed, so without this key the check answers that it cannot tell, and a
+  severe finding about a library posts as advisory.
+- With it, the check names the library and version it has to read, Crysk downloads that published source, and only the
+  claims in doubt are asked again. A review with no such doubt costs nothing more.
+- Sources are npm, PyPI (source archives), Go modules and GitHub repositories at a tag or commit, eight per review at
+  most. Nothing in them is installed or run, and they are deleted when the check ends. If one cannot be downloaded, the
+  first answer stands.
+- **The names of those libraries are sent to the public registries**, `registry.npmjs.org`, `pypi.org`,
+  `proxy.golang.org` and `codeload.github.com`. Leave this off if your project's private package names must not leave
+  your network.
+- `pipeline.json` records under `finding_check.libraries` how many claims were in doubt, how many were settled and what
+  was read.
+
+### The second hunter
+
+`"second_hunter": true` runs two hunters on every review, each on its own model and with its own instructions: the
+general one reads the change hunk by hunk, and the second asks whether the change holds together and with the rest of
+the project. It is off by default.
+
+- On `claude` the second hunter runs `claude:sonnet-latest` at `high`; `models["hunter.whole-change"]` moves it. It was
+  not measured on `openai`, so there the key changes nothing.
+- Neither hunter is split: a large change is read whole by both. Without this key it is split into groups of files.
+- Both share the rest of the review, so a defect they both report gets one comment.
+- It works with a custom `agents_dir`, which does not need a file for it.
+- The key follows the rule of `materiality_gate`: a repo file cannot switch it on over a global `false`.
+
 ### Suspicions
 
 `"check_suspicions": true` also asks each hunter for what it suspected and could not settle, up to ten per session, and
@@ -248,10 +279,10 @@ sends those doubts through the finding check. It needs `check_findings` and does
 - Only a suspicion the check confirms, that this change caused and that matters is posted. It is always advisory, whatever
   its severity.
 - When a suspicion depends on a library, the hunter names it and Crysk downloads that version's published source for the
-  check to read: npm, PyPI (source archives) and Go modules, eight per review at most. Nothing in it is installed or run,
+  check to read: npm, PyPI (source archives), Go modules and GitHub, eight per review at most. Nothing in it is installed or run,
   and it is deleted when the check ends. A library that cannot be downloaded is skipped.
-- **The names of those libraries are sent to the public registries**, `registry.npmjs.org`, `pypi.org` and
-  `proxy.golang.org`. Leave this off if your project's private package names must not leave your network.
+- **The names of those libraries are sent to the public registries**, `registry.npmjs.org`, `pypi.org`,
+  `proxy.golang.org` and `codeload.github.com`. Leave this off if your project's private package names must not leave your network.
 - `pipeline.json` records under `finding_check.suspicions` how many were asked, how many were confirmed and which libraries
   were read.
 

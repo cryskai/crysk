@@ -37,6 +37,7 @@ describe("resolveEngineAssets", () => {
       assets.consolidatePromptPath,
       assets.materialityPromptPath,
       assets.findingCheckPromptPath,
+      assets.wholeChangePromptPath,
       assets.summarizerPromptPath,
       assets.verifierPromptPath,
       ...Object.values(assets.bundledAgentFiles),

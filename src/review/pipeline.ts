@@ -99,6 +99,7 @@ import {
   applyFindingChecks,
   FINDING_CHECK_BATCH,
   type FindingCheck,
+  type FindingCheckAnswer,
   parseFindingChecks,
   renderFindingCheckPrompt,
 } from "#review/finding-check";
@@ -348,7 +349,13 @@ export interface PipelineInput {
   // seat, for the judge's reason above: its route is the profile's.
   // `suspicions`: the hunters also hand over what they could not settle, and
   // the check settles it (review/suspicions.ts).
-  findingCheck?: { promptPath: string; suspicions?: boolean };
+  // `libraries`: the check may name the libraries it has to read, and the
+  // engine asks again with their published source.
+  findingCheck?: {
+    promptPath: string;
+    suspicions?: boolean;
+    libraries?: boolean;
+  };
   // The PR title (S9, S10): PrTarget.title in PR mode, the reviewed head's
   // commit subject in local mode. Author-controlled, so every reader gets it
   // wrapped as untrusted data. Two steps read it and no others: the
@@ -1477,6 +1484,9 @@ interface FindingCheckRecord {
   unanswered: number;
   // Only on a run that asked the hunters for suspicions.
   suspicions?: { asked: number; confirmed: number; libraries: string[] };
+  // Only on a run that let the check name libraries: claims it could not settle
+  // without one, how many the second look settled, and what was read.
+  libraries?: { doubted: number; settled: number; read: string[] };
   model?: string;
   prompt_sha256?: string;
   duration_ms: number;
@@ -3624,6 +3634,7 @@ async function runConsolidation(
 interface FindingCheckSeat {
   promptPath: string;
   suspicions: boolean;
+  libraries: boolean;
   model: string;
   effort: Effort;
   route?: ResolvedModelRoute;
@@ -3643,6 +3654,7 @@ function findingCheckSeat(
   const seat = {
     promptPath: input.findingCheck.promptPath,
     suspicions: input.findingCheck.suspicions === true,
+    libraries: input.findingCheck.libraries === true,
     model: profileModelAlias(measured.model),
     effort: measured.effort,
   };
@@ -3758,67 +3770,108 @@ async function runFindingCheck(
   );
   await writeSystemPrompt(systemPromptPath, agent.body);
 
-  const specs: Array<{ ids: string[]; spec: StepSpec; meta: StepMeta }> = [];
-  for (let at = 0; at < claims.length; at += FINDING_CHECK_BATCH) {
-    const batch = claims.slice(at, at + FINDING_CHECK_BATCH);
-    const prompt = renderFindingCheckPrompt(
-      batch,
-      options.change,
-      options.nonce,
-      libraries,
-    );
-    // A claim quoting the run's nonce: the batch cannot be asked safely.
-    if (prompt === null) continue;
-    const ids = batch.map((f) => f.id);
-    const name = `finding-check-${specs.length + 1}`;
-    const spec: StepSpec = {
-      name,
-      systemPromptPath,
-      prompt,
-      tools: agent.tools,
-      mcpConfigPath: input.mcpConfigPath,
-      model: seat.model,
-      effort: seat.effort,
-      cwd: input.worktree,
-      outPath: path.join(options.stepsDir, `${name}.result.json`),
-      timeoutMs: options.stepTimeoutMs,
-      maxAttempts: DEFAULT_STEP_MAX_ATTEMPTS,
-      ...(seat.route === undefined ? {} : { route: seat.route }),
-      // Entries, not the Map: the runner writes the output as JSON.
-      parse: (finalText) => [...parseFindingChecks(finalText, ids)],
-      onRetry: (info) => emit(deps, { kind: "step-retry", ...info }),
-    };
-    specs.push({ ids, spec, meta: stepMeta(spec) });
-  }
-  for (const { meta } of specs) state.steps.push(meta);
-  const settled = await Promise.allSettled(
-    specs.map(({ spec }) => deps.runner.run(spec)),
-  );
-  // Third-party source has no place in a run's artifacts.
-  await rm(librariesDir, { recursive: true, force: true });
   let usage: SessionUsage | undefined;
   let attempts = 0;
-  for (const [i, entry] of specs.entries()) {
-    const outcome = settled[i];
-    const result = outcome?.status === "fulfilled" ? outcome.value : undefined;
-    if (result === undefined) {
-      recordStepFailure(
-        entry.meta,
-        outcome?.status === "rejected"
-          ? outcome.reason
-          : "finding check step produced no result",
+  let sessions = 0;
+  const settled: PromiseSettledResult<StepResult>[] = [];
+  const answers = new Map<string, FindingCheckAnswer>();
+  // One round of sessions over `asked`, ten claims each.
+  const ask = async (
+    asked: typeof claims,
+    sources: ReadonlyMap<string, string>,
+    askLibraries: boolean,
+  ): Promise<void> => {
+    const specs: Array<{ ids: string[]; spec: StepSpec; meta: StepMeta }> = [];
+    for (let at = 0; at < asked.length; at += FINDING_CHECK_BATCH) {
+      const batch = asked.slice(at, at + FINDING_CHECK_BATCH);
+      const prompt = renderFindingCheckPrompt(
+        batch,
+        options.change,
+        options.nonce,
+        sources,
+        askLibraries,
       );
-      continue;
+      // A claim quoting the run's nonce: the batch cannot be asked safely.
+      if (prompt === null) continue;
+      const ids = batch.map((f) => f.id);
+      sessions += 1;
+      const name = `finding-check-${sessions}`;
+      const spec: StepSpec = {
+        name,
+        systemPromptPath,
+        prompt,
+        tools: agent.tools,
+        mcpConfigPath: input.mcpConfigPath,
+        model: seat.model,
+        effort: seat.effort,
+        cwd: input.worktree,
+        outPath: path.join(options.stepsDir, `${name}.result.json`),
+        timeoutMs: options.stepTimeoutMs,
+        maxAttempts: DEFAULT_STEP_MAX_ATTEMPTS,
+        ...(seat.route === undefined ? {} : { route: seat.route }),
+        // Entries, not the Map: the runner writes the output as JSON.
+        parse: (finalText) => [...parseFindingChecks(finalText, ids)],
+        onRetry: (info) => emit(deps, { kind: "step-retry", ...info }),
+      };
+      specs.push({ ids, spec, meta: stepMeta(spec) });
     }
-    usage = usage ? sumUsage(usage, result.usage) : result.usage;
-    attempts += result.attempts;
-    recordSettlement(entry.meta, result, input.runDir);
-    state.usageTotal = sumUsage(state.usageTotal, result.usage);
-    accumulateUsageV2(state, result);
-    if (result.status !== "ok") continue;
-    for (const [id, check] of result.output as [string, FindingCheck][]) {
-      state.findingChecks.set(id, check);
+    for (const { meta } of specs) state.steps.push(meta);
+    const outcomes = await Promise.allSettled(
+      specs.map(({ spec }) => deps.runner.run(spec)),
+    );
+    settled.push(...outcomes);
+    for (const [i, entry] of specs.entries()) {
+      const outcome = outcomes[i];
+      const result =
+        outcome?.status === "fulfilled" ? outcome.value : undefined;
+      if (result === undefined) {
+        recordStepFailure(
+          entry.meta,
+          outcome?.status === "rejected"
+            ? outcome.reason
+            : "finding check step produced no result",
+        );
+        continue;
+      }
+      usage = usage ? sumUsage(usage, result.usage) : result.usage;
+      attempts += result.attempts;
+      recordSettlement(entry.meta, result, input.runDir);
+      state.usageTotal = sumUsage(state.usageTotal, result.usage);
+      accumulateUsageV2(state, result);
+      if (result.status !== "ok") continue;
+      for (const [id, answer] of result.output as [
+        string,
+        FindingCheckAnswer,
+      ][]) {
+        answers.set(id, answer);
+      }
     }
+  };
+  await ask(claims, libraries, seat.libraries);
+  if (seat.libraries) {
+    // A second look at the claims the check could not settle without a
+    // library. Whatever fails here, the first answer stands.
+    const doubted = claims.filter(
+      (claim) => answers.get(claim.id)?.libraries !== undefined,
+    );
+    const read = await fetchLibraries(
+      doubted.flatMap((claim) => answers.get(claim.id)?.libraries ?? []),
+      path.join(librariesDir, "asked"),
+      deps.fetchLibrary ?? fetch,
+    );
+    if (read.size > 0) await ask(doubted, read, false);
+    record.libraries = {
+      doubted: doubted.length,
+      settled: doubted.filter(
+        (claim) => answers.get(claim.id)?.holds !== "unsure",
+      ).length,
+      read: [...read.keys()],
+    };
+  }
+  // Third-party source has no place in a run's artifacts.
+  await rm(librariesDir, { recursive: true, force: true });
+  for (const [id, { libraries: _named, ...check }] of answers) {
+    state.findingChecks.set(id, check);
   }
   const lost = findings.filter((f) => !state.findingChecks.has(f.id));
   record.checked = findings.length - lost.length;

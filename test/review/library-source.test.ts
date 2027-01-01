@@ -63,6 +63,8 @@ describe("parseLibraryRef", () => {
       ["npm", "@github/copilot-sdk", "1.0.15-preview.3"],
       ["pypi", "pyatmo", "9.4.0"],
       ["go", "gopkg.in/ini.v1", "v1.67.2"],
+      ["github", "actions/checkout", "v7"],
+      ["github", "a-b/c.d_e", "ed4b7342bc8f0489dd9b649d5288867e35fc6a32"],
     ]) {
       expect(parseLibraryRef({ ecosystem, name, version })).toBeDefined();
     }
@@ -77,6 +79,11 @@ describe("parseLibraryRef", () => {
       ["go", "example.com/../x", "v1.0.0"],
       ["go", "localhost/x", "v1.0.0"],
       ["npm", "a", "^1.0.0"],
+      ["github", "a/b", "main"],
+      ["github", "a/b", "v1/../../c"],
+      ["github", "a/b", "1..2"],
+      ["github", "a/b/c", "v1"],
+      ["github", "../b", "v1"],
       ["npm", "a", "1.0.0/../../b"],
       ["npm", "a", "latest"],
       ["git", "a", "1.0.0"],

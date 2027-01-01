@@ -18,7 +18,12 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { type EffectiveConfig, loadEffectiveConfig } from "#config/config";
 import type { ModelsConfig } from "#model/model-name";
-import { type ModelProfile, resolveProfile } from "#model/profiles";
+import {
+  hasSecondHunter,
+  type ModelProfile,
+  resolveProfile,
+  withSecondHunter,
+} from "#model/profiles";
 import { type ResolvedRoutePlan, removedHunterRoles } from "#model/routing";
 import type { CiMode } from "#pr/preflight";
 import {
@@ -44,8 +49,10 @@ import {
   resolveAgentsDir,
   resolvePost,
   resolveSummary,
+  SECOND_HUNTER_FILE,
   type SummarySettings,
   withBundledGeneralPrompt,
+  withSecondHunterPrompt,
 } from "#review/preflight";
 import {
   type ParsedAgent,
@@ -57,6 +64,7 @@ import { type DiffStat, envelopeModel, renderReport } from "#review/report";
 import {
   buildCliRoutePlan,
   enforceProviderCapabilityGate,
+  enginePromptPath,
   type ProductionRoutePlanResult,
   resolveProductionRoutePlanAtConfirm,
 } from "#review/route-preflight";
@@ -165,7 +173,9 @@ export async function loadRunConfig(params: {
   const config = loaded.effective;
   const summary = resolveSummary(params.options, config);
   const post = resolvePost(params.options, config);
-  const profile = resolveProfile(config.profile);
+  const chosen = resolveProfile(config.profile);
+  const profile =
+    config.second_hunter === true ? withSecondHunter(chosen) : chosen;
   return { loaded, config, summary, post, profile };
 }
 
@@ -443,7 +453,8 @@ export async function resolvePromptSet(
   warn: (line: string) => void = warnOnStderr,
 ): Promise<ResolvedPromptSet> {
   const resolved = resolveAgentsDir(options, loaded, undefined, prompts);
-  const spec = validateReviewSpec(localReviewSpec());
+  const secondHunter = hasSecondHunter(prompts.profile);
+  const spec = validateReviewSpec(localReviewSpec(process.env, secondHunter));
   spec.agents.forEach((agent, i) => {
     assertBasenameOnly(agent.file, i);
   });
@@ -454,7 +465,12 @@ export async function resolvePromptSet(
     spec.agents.map((a) => a.file),
     resolveEngineAssets().bundledAgentFiles[GENERAL_AGENT_FILE],
   );
-  const agents = fallback.agents;
+  const agents = secondHunter
+    ? await withSecondHunterPrompt(
+        fallback.agents,
+        enginePromptPath(SECOND_HUNTER_FILE, prompts),
+      )
+    : fallback.agents;
   // Removed hunters' leftovers (parity, and the four specialists the general
   // hunter replaced): a file in a custom directory, and a `models.hunter.<key>`
   // role. Neither is an error, neither does anything; each warns once.

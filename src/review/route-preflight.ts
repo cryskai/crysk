@@ -97,6 +97,8 @@ export function enginePromptPath(
       return assets.findingCheckPromptPath;
     case "verifier.md":
       return assets.verifierPromptPath;
+    case "whole-change.md":
+      return assets.wholeChangePromptPath;
   }
 }
 
@@ -173,10 +175,19 @@ export function pipelineMaterialityInput(
 // The finding check (review/finding-check.ts), OFF by default and config-only
 // like the gate above (`check_findings`).
 export function pipelineFindingCheckInput(
-  config: Pick<ConfigLayer, "check_findings" | "check_suspicions">,
+  config: Pick<
+    ConfigLayer,
+    "check_findings" | "check_suspicions" | "check_libraries"
+  >,
   prompts: RunPromptOptions,
 ):
-  | { findingCheck: { promptPath: string; suspicions?: true } }
+  | {
+      findingCheck: {
+        promptPath: string;
+        suspicions?: true;
+        libraries?: true;
+      };
+    }
   | Record<string, never> {
   return resolveFindingCheck(config)
     ? {
@@ -184,6 +195,9 @@ export function pipelineFindingCheckInput(
           promptPath: enginePromptPath("finding-check.md", prompts),
           ...(config.check_suspicions === true
             ? { suspicions: true as const }
+            : {}),
+          ...(config.check_libraries === true
+            ? { libraries: true as const }
             : {}),
         },
       }

@@ -311,6 +311,7 @@ function compiledAssets(
     findingCheckPromptPath: `${EMBEDDED_ROOT}/finding-check-f1nd1ng5.md`,
     summarizerPromptPath: `${EMBEDDED_ROOT}/summarizer-d4e5f600.md`,
     verifierPromptPath: `${EMBEDDED_ROOT}/verifier-7e21f1e0.md`,
+    wholeChangePromptPath: `${EMBEDDED_ROOT}/whole-change-w401ec4a.md`,
     triageSkillFiles: {},
     ciSetupSkillFiles: {},
     prSkillFiles: {},

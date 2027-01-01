@@ -1492,6 +1492,7 @@ function messageOf(run: () => unknown): string {
 const PRE_C5_LOCAL_KEYS = [
   "agents_dir",
   "check_findings",
+  "check_libraries",
   "check_suspicions",
   "ci_admission_observe_only",
   "ci_advisory_weight",
@@ -1509,6 +1510,7 @@ const PRE_C5_LOCAL_KEYS = [
   "max_verification_steps",
   "post",
   "post_min_severity",
+  "second_hunter",
   "summary",
   "suspicion_priors",
 ];
@@ -1534,6 +1536,8 @@ describe("CONFIG_DIRECTION", () => {
       materiality_gate: false,
       check_findings: false,
       check_suspicions: false,
+      check_libraries: false,
+      second_hunter: false,
       post: false,
       post_min_severity: "warning",
       ci_review_policy: "risk_aware",
@@ -1577,6 +1581,8 @@ describe("CONFIG_DIRECTION", () => {
       materiality_gate: "capped",
       check_findings: "capped",
       check_suspicions: "capped",
+      check_libraries: "capped",
+      second_hunter: "capped",
       post: "capped",
       post_min_severity: "person",
       ci_review_policy: "repo",
@@ -1622,6 +1628,8 @@ describe("parseGlobalConfig", () => {
       materiality_gate: false,
       check_findings: false,
       check_suspicions: false,
+      check_libraries: false,
+      second_hunter: false,
       post: true,
     };
     expect(parseGlobalConfig(JSON.stringify(admitted))).toEqual(
@@ -1842,7 +1850,13 @@ describe("mergeConfig", () => {
 
   test("post, materiality_gate and both checks are folded with boolean AND (capped)", () => {
     const mergeBool = (
-      key: "post" | "materiality_gate" | "check_findings" | "check_suspicions",
+      key:
+        | "post"
+        | "materiality_gate"
+        | "check_findings"
+        | "check_suspicions"
+        | "check_libraries"
+        | "second_hunter",
       global?: boolean,
       repo?: boolean,
     ) =>
@@ -1856,6 +1870,8 @@ describe("mergeConfig", () => {
       "materiality_gate",
       "check_findings",
       "check_suspicions",
+      "check_libraries",
+      "second_hunter",
     ] as const) {
       // Both true -> repo true
       const tt = mergeBool(key, true, true);
@@ -1990,6 +2006,8 @@ describe("mergeConfig", () => {
       materiality_gate: "default",
       check_findings: "default",
       check_suspicions: "default",
+      check_libraries: "default",
+      second_hunter: "default",
       post: "default",
       post_min_severity: "default",
       ci_review_policy: "default",

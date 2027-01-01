@@ -26,6 +26,7 @@ import {
   profileModelAlias,
   profileRoute,
   resolveProfile,
+  SECOND_HUNTER_KEY,
 } from "#model/profiles";
 import { judgeModelChoice } from "#model/routing";
 import { POST_MIN_SEVERITIES, type PostMinSeverity } from "#pr/post-floor";
@@ -2237,6 +2238,32 @@ export async function withBundledGeneralPrompt(
   };
 }
 
+// The second hunter's prompt is the engine's own (`prompts/whole-change.md`),
+// so it joins any prompt set, a person's directory included, without that
+// directory having to hold it. The resolution becomes a file map for the same
+// reason as above, and keeps its `source` and its name.
+export const SECOND_HUNTER_FILE = "whole-change.md";
+
+export async function withSecondHunterPrompt(
+  agents: AgentsDirResolution,
+  promptPath: string,
+): Promise<AgentsDirResolution> {
+  const files: Record<string, string> = { ...agents.files };
+  if (agents.kind === "dir") {
+    for (const file of await scanAgentFiles(agents.dir)) {
+      files[file] = path.join(agents.dir, file);
+    }
+  }
+  files[SECOND_HUNTER_FILE] = promptPath;
+  const name = agents.promptSet ?? path.basename(agents.dir);
+  return {
+    ...agents,
+    kind: "bundled",
+    files,
+    ...(agents.kind === "dir" ? { promptSet: name } : {}),
+  };
+}
+
 // Returns the warnings of the check that passed (ignoredAgentFileWarnings), for
 // the caller to print: this function is pure of any output channel.
 export async function preflightAgentsDir(
@@ -2316,8 +2343,14 @@ function parseExtraHunters(read: BrandEnvValue | undefined): AgentSpec[] {
 // be exercised offline without mutating the real environment — same pattern
 // as ui/primitives.ts's styleEnabled(). Unset or empty, this function returns
 // byte-identical output to before T3 (test/review/preflight.test.ts pins it).
+//
+// `secondHunter` (config `second_hunter`): a second hunter with its own prompt
+// reads the change as a whole beside the general one. Both then read it
+// unsplit unless a batch knob is set: that is how the pair was measured, and
+// splitting is what made one hunter cost more than the two.
 export function localReviewSpec(
   env: Record<string, string | undefined> = process.env,
+  secondHunter = false,
 ): ReviewSpec {
   // CRYSK_HUNTER_BATCH_LINES / CRYSK_HUNTER_BATCH_FILES: the segment budgets
   // (ReviewSpec.hunterBatchLines/Files). Unset or empty takes the default,
@@ -2328,7 +2361,7 @@ export function localReviewSpec(
     { kind: "config-parse", source: "extra-hunters" },
     () =>
       parseHunterBatchLines(readBrandEnv(env, "HUNTER_BATCH_LINES")) ??
-      DEFAULT_HUNTER_BATCH_LINES,
+      (secondHunter ? 0 : DEFAULT_HUNTER_BATCH_LINES),
   );
   const batchFiles = withUsageClass(
     { kind: "config-parse", source: "extra-hunters" },
@@ -2336,11 +2369,20 @@ export function localReviewSpec(
       parseHunterBatchLines(
         readBrandEnv(env, "HUNTER_BATCH_FILES"),
         "changed files per hunter batch",
-      ) ?? DEFAULT_HUNTER_BATCH_FILES,
+      ) ?? (secondHunter ? 0 : DEFAULT_HUNTER_BATCH_FILES),
   );
   return {
     agents: [
-      { key: "general", file: "deep-review-general.md", role: "hunter" },
+      { key: "general", file: GENERAL_AGENT_FILE, role: "hunter" },
+      ...(secondHunter
+        ? [
+            {
+              key: SECOND_HUNTER_KEY,
+              file: SECOND_HUNTER_FILE,
+              role: "hunter" as const,
+            },
+          ]
+        : []),
       // The boundary, not the three throws: assertBasenameOnly inside
       // parseExtraHunters is a fourth usage throw of the same parse (T2d-1).
       ...withUsageClass({ kind: "config-parse", source: "extra-hunters" }, () =>
@@ -2423,6 +2465,10 @@ export const CONFIG_DIRECTION: Record<keyof LocalConfig, ConfigDirection> = {
   check_findings: "capped",
   // `capped`: it adds claims to that step and downloads library source.
   check_suspicions: "capped",
+  // `capped`: it can add a second session to that step and downloads too.
+  check_libraries: "capped",
+  // `capped`: it adds a whole hunter session to every review.
+  second_hunter: "capped",
   post: "capped",
   // `person`: a global floor applies to every repo, and a repo file overrides
   // it either way. It changes only what a PR shows, never what a review costs,
@@ -2480,6 +2526,12 @@ export interface LocalConfig {
   // Opt-in: the hunters also hand over what they could not settle, and the
   // finding check settles it (review/suspicions.ts). Needs `check_findings`.
   check_suspicions?: boolean;
+  // Opt-in: the finding check reads the published source of a library it has to
+  // know to answer (review/finding-check.ts). Needs `check_findings`.
+  check_libraries?: boolean;
+  // Opt-in: a second hunter on another model reads the change as a whole beside
+  // the general one, and neither is split (localReviewSpec). Absent means off.
+  second_hunter?: boolean;
   post?: boolean;
   // The lowest finding a PR review posts (pr/post-floor.ts). Absent posts all.
   post_min_severity?: PostMinSeverity;
@@ -2795,6 +2847,16 @@ function parseConfigLayer(
     "check_suspicions",
     file,
   );
+  const checkLibraries = parseOptionalBoolean(
+    config.check_libraries,
+    "check_libraries",
+    file,
+  );
+  const secondHunter = parseOptionalBoolean(
+    config.second_hunter,
+    "second_hunter",
+    file,
+  );
   const post = parseOptionalBoolean(config.post, "post", file);
   const postMinSeverity = parsePostMinSeverity(config.post_min_severity, file);
   const ciReviewPolicy = parseCiReviewPolicyMode(config.ci_review_policy, file);
@@ -2871,6 +2933,10 @@ function parseConfigLayer(
     ...(checkSuspicions === undefined
       ? {}
       : { check_suspicions: checkSuspicions }),
+    ...(checkLibraries === undefined
+      ? {}
+      : { check_libraries: checkLibraries }),
+    ...(secondHunter === undefined ? {} : { second_hunter: secondHunter }),
     ...(post === undefined ? {} : { post }),
     ...(postMinSeverity === undefined
       ? {}
@@ -3316,6 +3382,18 @@ export function mergeConfig(
     (layer) => layer.check_suspicions,
     (a, b) => a && b,
   );
+  const checkLibraries = foldKey(
+    layers,
+    CONFIG_DIRECTION.check_libraries,
+    (layer) => layer.check_libraries,
+    (a, b) => a && b,
+  );
+  const secondHunter = foldKey(
+    layers,
+    CONFIG_DIRECTION.second_hunter,
+    (layer) => layer.second_hunter,
+    (a, b) => a && b,
+  );
   const post = foldKey(
     layers,
     CONFIG_DIRECTION.post,
@@ -3430,6 +3508,12 @@ export function mergeConfig(
     ...(checkSuspicions.value === undefined
       ? {}
       : { check_suspicions: checkSuspicions.value }),
+    ...(checkLibraries.value === undefined
+      ? {}
+      : { check_libraries: checkLibraries.value }),
+    ...(secondHunter.value === undefined
+      ? {}
+      : { second_hunter: secondHunter.value }),
     ...(post.value === undefined ? {} : { post: post.value }),
     ...(postMinSeverity.value === undefined
       ? {}
@@ -3476,6 +3560,8 @@ export function mergeConfig(
     materiality_gate: materialityGate.source,
     check_findings: checkFindings.source,
     check_suspicions: checkSuspicions.source,
+    check_libraries: checkLibraries.source,
+    second_hunter: secondHunter.source,
     post: post.source,
     post_min_severity: postMinSeverity.source,
     ci_review_policy: ciReviewPolicy.source,

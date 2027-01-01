@@ -5,8 +5,10 @@ import { loadEffectiveConfig } from "#config/config";
 import { type ModelsConfig, routingNeedsOpenCode } from "#model/model-name";
 import {
   FALLBACK_PROFILE,
+  hasSecondHunter,
   type ModelProfile,
   resolveProfile,
+  withSecondHunter,
 } from "#model/profiles";
 import {
   exactBindingCapabilityIssues,
@@ -124,6 +126,8 @@ export function reviewNeedsClaude(input: {
   // `models.default` the answer stays "Claude required".
   customAgents?: boolean;
   materialityGate?: boolean;
+  // The config's `second_hunter`: it adds a hunter, and on `claude` a route.
+  secondHunter?: boolean;
   env?: Record<string, string | undefined>;
 }): boolean {
   if (input.models === undefined && input.profile === undefined) return true;
@@ -131,10 +135,16 @@ export function reviewNeedsClaude(input: {
     return true;
   }
   try {
+    const chosen = resolveProfile(input.profile);
+    const profile =
+      input.secondHunter === true ? withSecondHunter(chosen) : chosen;
     const plan = buildResolvedRoutePlan({
-      agents: localReviewSpec(input.env ?? process.env).agents,
+      agents: localReviewSpec(
+        input.env ?? process.env,
+        hasSecondHunter(profile),
+      ).agents,
       models: input.models,
-      profile: resolveProfile(input.profile),
+      profile,
       bundledAgents: true,
       summarizer: { bundled: true },
       consolidate: { bundled: true },
@@ -190,6 +200,7 @@ export async function loadDoctorRouting(input: {
           (readBrandEnv(input.env ?? process.env, "AGENTS_DIR")?.value ??
             "") !== "",
         materialityGate: resolveMaterialityGate(loaded.effective),
+        secondHunter: loaded.effective.second_hunter === true,
       }),
       ...(models === undefined ? {} : { models }),
       profile: resolveProfile(profile),

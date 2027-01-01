@@ -664,6 +664,8 @@ const provenance = (
     materiality_gate: "default",
     check_findings: "default",
     check_suspicions: "default",
+    check_libraries: "default",
+    second_hunter: "default",
     post: "default",
     post_min_severity: "default",
     ci_review_policy: "default",
