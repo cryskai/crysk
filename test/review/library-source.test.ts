@@ -94,6 +94,35 @@ describe("parseLibraryRef", () => {
 });
 
 describe("fetchLibraries", () => {
+  test("pypi: asks by the canonical name, which is the one it does not redirect", async () => {
+    const urls: string[] = [];
+    await fetchLibraries(
+      [
+        { ecosystem: "pypi", name: "PyYAML", version: "6.0.2" },
+        { ecosystem: "pypi", name: "typing_extensions", version: "4.1" },
+      ],
+      await dir(),
+      serve("{}", urls),
+    );
+    expect(urls.sort()).toEqual([
+      "https://pypi.org/pypi/pyyaml/6.0.2/json",
+      "https://pypi.org/pypi/typing-extensions/4.1/json",
+    ]);
+  });
+
+  test("github: a tag or commit from codeload, and nothing else", async () => {
+    const urls: string[] = [];
+    const got = await fetchLibraries(
+      [{ ecosystem: "github", name: "actions/checkout", version: "v7" }],
+      await dir(),
+      serve(await tgz({ "checkout-7/a.js": "x" }), urls),
+    );
+    expect(urls).toEqual([
+      "https://codeload.github.com/actions/checkout/tar.gz/v7",
+    ]);
+    expect([...got.keys()]).toEqual(["github actions/checkout@v7"]);
+  });
+
   test("npm: unpacks a scoped package", async () => {
     const urls: string[] = [];
     const got = await fetchLibraries(

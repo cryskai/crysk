@@ -53,7 +53,9 @@ describe("a run", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  let warnings: string[] = [];
   async function run(config: Record<string, unknown>, agentsDir?: string) {
+    warnings = [];
     writeFileSync(
       path.join(home, ".crysk", "config.json"),
       JSON.stringify(config),
@@ -69,7 +71,7 @@ describe("a run", () => {
       agentsDir === undefined ? {} : { agents: agentsDir },
       loaded,
       { profile },
-      () => {},
+      (line) => warnings.push(line),
     );
     const plan = buildResolvedRoutePlan({
       agents: set.spec.agents,
@@ -108,6 +110,23 @@ describe("a run", () => {
     });
     expect(models["hunter-whole-change"]).toBe("claude:haiku-latest");
     expect(models["hunter-general"]).toBe("claude:opus-latest");
+  });
+
+  test("its model is ignored with one warning in a review that does not run it", async () => {
+    const models = { "hunter.whole-change": ["claude:haiku-latest"] };
+    for (const config of [
+      { models },
+      { models, second_hunter: false },
+      { models, second_hunter: true, profile: "openai" },
+    ]) {
+      const off = await run(config);
+      expect(off.models["hunter-whole-change"]).toBeUndefined();
+      expect(warnings).toEqual([
+        "models.hunter.whole-change is ignored: this review does not run the second hunter (second_hunter)",
+      ]);
+    }
+    await run({ models, second_hunter: true });
+    expect(warnings).toEqual([]);
   });
 
   test("a person's prompt directory keeps its files and need not hold the new one", async () => {

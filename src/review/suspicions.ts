@@ -35,8 +35,9 @@ export const SUSPICIONS_CONTRACT = [
   "suspicion (what could go wrong, for whom and in what situation); settles",
   "(the fact that would confirm it or rule it out, and where to read it);",
   "libraries, an array naming the library versions whose source has that fact,",
-  'each {"ecosystem":"npm|pypi|go","name":"...","version":"..."} with the exact',
-  "version this project pins (for an upgrade, the old and the new one), or []",
+  'each {"ecosystem":"npm|pypi|go|github","name":"...","version":"..."} with the',
+  "exact version this project pins (for an upgrade, the old and the new one;",
+  "for github, owner/repository and a tag or a full commit), or []",
   'when none does. Write only real suspicions: "suspicions":[] is a valid',
   "answer.",
 ].join("\n");

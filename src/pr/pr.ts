@@ -4190,6 +4190,7 @@ export async function postInlineFindings(input: {
           delta: overlayDelta(delta),
           newPosted: reachedIds.size,
           totalFindings: postedDoc.findings.length,
+          minorFindings: minor.length,
           runStatus: doc.run_status,
           summaryUrl:
             webUrl === undefined

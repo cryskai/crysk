@@ -17,6 +17,7 @@ import {
   profileJudgeModels,
   profileModelAlias,
   profileRoute,
+  SECOND_HUNTER_KEY,
 } from "./profiles";
 
 export type { ResolvedModelRoute, RunnerBackend };
@@ -425,13 +426,22 @@ function unknownHunterRoles(
 
 // The roles of removed hunters the spec does not carry, for the caller to warn
 // about once per run (the config parser cannot: it does not know the spec).
+// The second hunter is a real hunter that most reviews do not run: a repo file, a
+// profile with none measured, or the person turning `second_hunter` off leaves
+// its role behind, and that must not stop the review.
+const SECOND_HUNTER_ROLE = `hunter.${SECOND_HUNTER_KEY}`;
+
 export function removedHunterRoles(
   models: ModelsConfig | undefined,
   agents: readonly RouteAgent[],
 ): string[] {
   return unknownHunterRoles(models, agents).unknown.filter((role) =>
-    REMOVED_HUNTER_ROLES.includes(role),
+    isIgnoredHunterRole(role),
   );
+}
+
+function isIgnoredHunterRole(role: string): boolean {
+  return role === SECOND_HUNTER_ROLE || REMOVED_HUNTER_ROLES.includes(role);
 }
 
 // `hunter.<key>` is open at parse time (the spec is not loaded yet), so it is
@@ -443,7 +453,7 @@ function assertHunterRolesExist(
 ): void {
   const { hunters, unknown } = unknownHunterRoles(models, agents);
   for (const role of unknown) {
-    if (REMOVED_HUNTER_ROLES.includes(role)) continue;
+    if (isIgnoredHunterRole(role)) continue;
     throw new InvalidModelError(
       `models.${role} names no hunter in this review: its hunters are ${hunters.join(", ")}`,
     );

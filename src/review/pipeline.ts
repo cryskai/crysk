@@ -80,6 +80,9 @@ import {
   validatePlan,
 } from "#review/consolidate";
 import {
+  claimSimilarity,
+  DEDUPE_CLAIM_OVERLAP_THRESHOLD,
+  DEDUPE_SYMBOL_LINE_WINDOW,
   type DedupedSurvivor,
   type DedupeLoser,
   groupEvidenceClass,
@@ -3705,6 +3708,20 @@ function collectSuspicions(
   }
 }
 
+// The dedupe's own test for one defect told twice (review/dedupe.ts), with the
+// path for the symbol a suspicion does not carry.
+function sameClaim(
+  doubt: HunterSuspicion,
+  other: { path: string; line: number },
+  claim: string,
+): boolean {
+  return (
+    doubt.path === other.path &&
+    Math.abs(doubt.line - other.line) <= DEDUPE_SYMBOL_LINE_WINDOW &&
+    claimSimilarity(doubt.suspicion, claim) >= DEDUPE_CLAIM_OVERLAP_THRESHOLD
+  );
+}
+
 // One session per batch of claims, all at once. A batch that dies leaves its
 // findings with no verdict: tierFindings then posts a severe one as advisory,
 // like a dead refuter step, and leaves any other as it was. Only a lost check
@@ -3737,7 +3754,15 @@ async function runFindingCheck(
     0,
     ...(state.survivors ?? []).map((s) => Number(s.id.slice(1)) || 0),
   );
-  const suspicions = state.suspicions.map((suspicion, i) => ({
+  // The hunters do not see each other: one can report what another only doubts.
+  const doubts = state.suspicions.filter(
+    (s, i) =>
+      !(state.survivors ?? []).some((f) => sameClaim(s, f, f.claim)) &&
+      !state.suspicions
+        .slice(0, i)
+        .some((other) => sameClaim(s, other, other.suspicion)),
+  );
+  const suspicions = doubts.map((suspicion, i) => ({
     suspicion,
     id: `F${String(taken + i + 1).padStart(3, "0")}`,
   }));
@@ -3754,7 +3779,7 @@ async function runFindingCheck(
   emit(deps, { kind: "finding-check-started", findings: claims.length });
   const librariesDir = path.join(input.runDir, "libraries");
   const libraries = await fetchLibraries(
-    state.suspicions.flatMap((s) => s.libraries),
+    doubts.flatMap((s) => s.libraries),
     librariesDir,
     deps.fetchLibrary ?? fetch,
   );
@@ -3782,8 +3807,14 @@ async function runFindingCheck(
     askLibraries: boolean,
   ): Promise<void> => {
     const specs: Array<{ ids: string[]; spec: StepSpec; meta: StepMeta }> = [];
-    for (let at = 0; at < asked.length; at += FINDING_CHECK_BATCH) {
-      const batch = asked.slice(at, at + FINDING_CHECK_BATCH);
+    // A claim quoting the run's nonce cannot be asked safely. Left out alone, so
+    // it does not take the claims beside it with it.
+    const safe = asked.filter(
+      ({ path: file, claim }) =>
+        !blockForgesNonce(`${file}\n${claim}`, options.nonce),
+    );
+    for (let at = 0; at < safe.length; at += FINDING_CHECK_BATCH) {
+      const batch = safe.slice(at, at + FINDING_CHECK_BATCH);
       const prompt = renderFindingCheckPrompt(
         batch,
         options.change,
@@ -3791,7 +3822,7 @@ async function runFindingCheck(
         sources,
         askLibraries,
       );
-      // A claim quoting the run's nonce: the batch cannot be asked safely.
+      // The change itself quotes the nonce: nothing can be asked safely.
       if (prompt === null) continue;
       const ids = batch.map((f) => f.id);
       sessions += 1;
@@ -3844,6 +3875,10 @@ async function runFindingCheck(
         FindingCheckAnswer,
       ][]) {
         answers.set(id, answer);
+        // On the state at once: a ceiling during the library stage below ends
+        // the run with whatever is here.
+        const { libraries: _named, ...check } = answer;
+        state.findingChecks.set(id, check);
       }
     }
   };
@@ -3870,9 +3905,6 @@ async function runFindingCheck(
   }
   // Third-party source has no place in a run's artifacts.
   await rm(librariesDir, { recursive: true, force: true });
-  for (const [id, { libraries: _named, ...check }] of answers) {
-    state.findingChecks.set(id, check);
-  }
   const lost = findings.filter((f) => !state.findingChecks.has(f.id));
   record.checked = findings.length - lost.length;
   record.unanswered = lost.length;
@@ -3904,8 +3936,9 @@ async function runFindingCheck(
     : failedAgentEntry();
   emit(deps, {
     kind: "finding-check-finished",
-    checked: record.checked,
-    unanswered: record.unanswered,
+    // Every claim the started event announced, suspicions included.
+    checked: claims.filter((c) => state.findingChecks.has(c.id)).length,
+    unanswered: claims.filter((c) => !state.findingChecks.has(c.id)).length,
     durationMs: record.duration_ms,
   });
 }
@@ -4427,7 +4460,7 @@ function consolidatedFindings(
     };
   }
   const stats = { repairs: 0 };
-  plan = enforcePlanInvariants(plan, findings, stats);
+  plan = enforcePlanInvariants(plan, findings, stats, awaitingCheck);
   for (const entry of plan) {
     if (entry.sources.some((id) => protectedIds.has(id))) {
       protectedIds.add(entry.primary);

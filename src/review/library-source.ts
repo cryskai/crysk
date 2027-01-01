@@ -100,9 +100,11 @@ async function download(
         ),
       );
     case "pypi": {
+      // PyPI redirects any other spelling of a name, and redirects are refused.
+      const project = name.toLowerCase().replace(/[-_.]+/g, "-");
       const meta = JSON.parse(
         new TextDecoder().decode(
-          await get(`https://pypi.org/pypi/${name}/${version}/json`),
+          await get(`https://pypi.org/pypi/${project}/${version}/json`),
         ),
       ) as { urls?: { packagetype?: string; url?: string }[] };
       const url = meta.urls?.find(

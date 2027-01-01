@@ -252,8 +252,8 @@ does nothing without it. It is off by default.
 - Sources are npm, PyPI (source archives), Go modules and GitHub repositories at a tag or commit, eight per review at
   most. Nothing in them is installed or run, and they are deleted when the check ends. If one cannot be downloaded, the
   first answer stands.
-- **The names of those libraries are sent to the public registries**, `registry.npmjs.org`, `pypi.org`,
-  `proxy.golang.org` and `codeload.github.com`. Leave this off if your project's private package names must not leave
+- **The names of those libraries are sent to the public registries**, `registry.npmjs.org`, `pypi.org` with
+  its download host `files.pythonhosted.org`, `proxy.golang.org` and `codeload.github.com`. Leave this off if your project's private package names must not leave
   your network.
 - `pipeline.json` records under `finding_check.libraries` how many claims were in doubt, how many were settled and what
   was read.
@@ -281,8 +281,8 @@ sends those doubts through the finding check. It needs `check_findings` and does
 - When a suspicion depends on a library, the hunter names it and Crysk downloads that version's published source for the
   check to read: npm, PyPI (source archives), Go modules and GitHub, eight per review at most. Nothing in it is installed or run,
   and it is deleted when the check ends. A library that cannot be downloaded is skipped.
-- **The names of those libraries are sent to the public registries**, `registry.npmjs.org`, `pypi.org`,
-  `proxy.golang.org` and `codeload.github.com`. Leave this off if your project's private package names must not leave your network.
+- **The names of those libraries are sent to the public registries**, `registry.npmjs.org`, `pypi.org` with
+  its download host `files.pythonhosted.org`, `proxy.golang.org` and `codeload.github.com`. Leave this off if your project's private package names must not leave your network.
 - `pipeline.json` records under `finding_check.suspicions` how many were asked, how many were confirmed and which libraries
   were read.
 

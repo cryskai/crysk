@@ -746,7 +746,11 @@ export function renderPrComment(
     // Item 7 C7: zero new findings is also not a clean bill when priors
     // remain live (carried / unconfirmed / deferred / suppressed) or this
     // run returned / re-tiered a prior. MatchResult.resolved cannot say so.
-    const cleanBill = cleanBillLine(doc.run_status, delta?.rereview);
+    const cleanBill = cleanBillLine(
+      doc.run_status,
+      delta?.rereview,
+      minor.length > 0,
+    );
     // A plain clean bill adds nothing to the ✅ title, so it is left out. With
     // findings held back by the floor, the title itself narrows to the floor.
     if (cleanBill !== CLEAN_BILL) {
@@ -1123,10 +1127,13 @@ function skippedDiscoveryCleanBillLine(rereview: RereviewDelta): string {
 function cleanBillLine(
   runStatus: FindingsDocument["run_status"],
   rereview: RereviewDelta | undefined,
+  // Whether the summary lists minor findings, so that no line above the list
+  // says there was nothing.
+  minor: boolean,
 ): string {
   if (runStatus === "partial") {
     return (
-      "The agents that completed reported nothing. That is not a clean " +
+      `The agents that completed reported ${minor ? "only the minor or pre-existing findings below" : "nothing"}. That is not a clean ` +
       "bill: read it against the coverage above."
     );
   }
@@ -1225,6 +1232,8 @@ export function renderRereviewClosedComment(input: {
   newPosted: number;
   // Every finding this pass reported, posted or kept.
   totalFindings: number;
+  // The ones the summary only lists: minor, or there before the change.
+  minorFindings: number;
   runStatus: RunStatus;
   summaryUrl: string | undefined;
 }): string {
@@ -1253,6 +1262,10 @@ export function renderRereviewClosedComment(input: {
   } else if (input.totalFindings > 0) {
     lines.push(
       "Nothing new was posted in this pass; findings already on the PR were kept.",
+    );
+  } else if (input.minorFindings > 0) {
+    lines.push(
+      `Nothing new was posted in this pass; the summary lists ${plural(input.minorFindings, "minor or pre-existing finding")}.`,
     );
   } else if (complete) {
     lines.push("No findings in this pass.");

@@ -27,6 +27,7 @@ import {
   renderIssueFindingComment,
   renderPrComment,
   renderReport,
+  renderRereviewClosedComment,
   rereviewDeltaFromProvenance,
   scanAidEmoji,
   severityEmoji,
@@ -2943,6 +2944,43 @@ test("a review with only minor findings does not claim it found none", () => {
   expect(body).toContain("## ✅ Only minor or pre-existing findings");
   expect(body).toContain("- `src/a.ts:3` ");
   expect(body).not.toContain("No issues found");
+});
+
+test("a partial review with only minor findings does not say nothing was reported", () => {
+  const body = renderPrComment(
+    doc({ findings: [], run_status: "partial" }),
+    undefined,
+    undefined,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    [finding({ id: "F001", path: "src/a.ts", line: 3 })],
+  );
+  expect(body).toContain("only the minor or pre-existing findings below");
+  expect(body).not.toContain("reported nothing");
+});
+
+describe("renderRereviewClosedComment", () => {
+  const closing = (minorFindings: number, totalFindings = 0) =>
+    renderRereviewClosedComment({
+      headSha: "4609456d00",
+      delta: { previousHeadSha: undefined } as never,
+      newPosted: 0,
+      totalFindings,
+      minorFindings,
+      runStatus: "complete",
+      summaryUrl: undefined,
+    });
+  test("points at the minor findings instead of saying there were none", () => {
+    expect(closing(2)).toContain("lists 2 minor or pre-existing findings");
+    expect(closing(2)).not.toContain("No findings in this pass");
+    expect(closing(0)).toContain("No findings in this pass.");
+    expect(closing(2, 1)).toContain("already on the PR were kept");
+  });
 });
 
 describe("renderPrComment — Outside Diff entries name their row", () => {

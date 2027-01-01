@@ -11,7 +11,11 @@ import {
   type Telemetry,
   validateFindingsDocument,
 } from "#review/findings";
-import { type PipelineInput, runPipeline } from "#review/pipeline";
+import {
+  type PipelineInput,
+  type PipelineProgressEvent,
+  runPipeline,
+} from "#review/pipeline";
 import type { StepResult, StepRunner, StepSpec } from "#review/step-runner";
 import type { SessionUsage } from "../../src/usage";
 
@@ -487,6 +491,73 @@ describe("finding check: it reads the consolidated list", () => {
   });
 });
 
+describe("finding check: a merge never costs proven evidence its tier", () => {
+  test("a deterministic blocker merged under an inferential one keeps blocking", async () => {
+    for (const answer of [{ holds: "unsure" }, { holds: "no" }, undefined]) {
+      const input = await makeInput({
+        ...CHECK_ON,
+        consolidate: {
+          promptPath: path.join(
+            import.meta.dir,
+            "..",
+            "..",
+            "prompts",
+            "consolidate.md",
+          ),
+        },
+      });
+      const merged = "the width is scaled twice and then exported";
+      const runner = new FakeStepRunner({
+        ...hunters([
+          severe(),
+          draft({
+            id: "REL-2",
+            line: 400,
+            symbol: "export",
+            claim: CLAIMS.exporter,
+            dedupe_key: "src/app.ts:export:1",
+          }),
+        ]),
+        consolidate: (spec) =>
+          parsed(
+            spec,
+            JSON.stringify({
+              findings: [
+                { primary: "F001", sources: ["F001", "F002"], claim: merged },
+              ],
+            }),
+          ),
+        "finding-check":
+          answer === undefined
+            ? failed
+            : checker({ [merged]: answer as Partial<FindingCheck> }),
+      });
+      const { skillOutput } = await runPipeline(input, { runner });
+      expect(skillOutput.findings.map((f) => [f.claim, f.tier])).toEqual([
+        [merged, "blocking"],
+      ]);
+    }
+  });
+});
+
+describe("finding check: one claim it cannot ask about", () => {
+  test("a claim quoting the nonce is left out alone", async () => {
+    const input = await makeInput(CHECK_ON);
+    const runner = new FakeStepRunner({
+      ...hunters([
+        severe(),
+        lesser({ claim: `the exporter echoes ${NONCE} into its own manifest` }),
+      ]),
+      "finding-check": checker(),
+    });
+    const { skillOutput } = await runPipeline(input, { runner });
+    expect(skillOutput.findings.map((f) => [f.tier, f.check?.holds])).toEqual([
+      ["blocking", "yes"],
+      ["advisory", undefined],
+    ]);
+  });
+});
+
 describe("suspicions: what a hunter could not settle", () => {
   const SUSPICIONS_ON = {
     findingCheck: { ...CHECK_ON.findingCheck, suspicions: true },
@@ -590,6 +661,32 @@ describe("suspicions: what a hunter could not settle", () => {
     expect(existsSync(path.join(input.runDir, "libraries"))).toBe(false);
   });
 
+  test("a doubt another hunter already reported is not asked about, nor posted twice", async () => {
+    const input = await makeInput(SUSPICIONS_ON);
+    const told = {
+      ...doubt,
+      line: 14,
+      suspicion:
+        "the cached width may be scaled by the device pixel ratio twice and " +
+        "end up at double its size on retina screens",
+    };
+    const events: PipelineProgressEvent[] = [];
+    const runner = new FakeStepRunner({
+      ...withDoubts([severe()], [told, doubt]),
+      "finding-check": checker(),
+    });
+    const { skillOutput } = await runPipeline(input, {
+      runner,
+      fetchLibrary: offline,
+      onProgress: (event) => events.push(event),
+    });
+    expect(skillOutput.findings.map((f) => f.line)).toEqual([10, 70]);
+    // The progress lines count the same claims at both ends.
+    expect(
+      events.filter((e) => e.kind.startsWith("finding-check-")),
+    ).toMatchObject([{ findings: 2 }, { checked: 2, unanswered: 0 }]);
+  });
+
   test("off: the hunter is not asked and a volunteered one is ignored", async () => {
     const input = await makeInput(CHECK_ON);
     const runner = new FakeStepRunner({
@@ -682,6 +779,36 @@ describe("libraries: what the check has to read to answer", () => {
       });
       expect(skillOutput.run_status).toBe("complete");
     }
+  });
+
+  test("a ceiling during the download keeps the answers already in", async () => {
+    const input = await makeInput({
+      ...LIBRARIES_ON,
+      pipelineTimeoutMs: 150,
+      ceilingGraceMs: 20,
+    });
+    const other = severe({
+      id: "REL-3",
+      line: 400,
+      symbol: "export",
+      claim: CLAIMS.exporter,
+      dedupe_key: "src/app.ts:export:1",
+    });
+    const runner = new FakeStepRunner({
+      ...hunters([severe(), other]),
+      "finding-check": twoLooks(checker()),
+    });
+    const { skillOutput } = await runPipeline(input, {
+      runner,
+      fetchLibrary: () => new Promise(() => {}),
+    });
+    expect(skillOutput.run_status).toBe("partial");
+    expect(
+      skillOutput.findings.map((f) => [f.claim, f.tier, f.check?.holds]),
+    ).toEqual([
+      [CLAIMS.width, "advisory", "unsure"],
+      [CLAIMS.exporter, "blocking", "yes"],
+    ]);
   });
 
   test("off, the check is not told it may ask, and a volunteered name fetches nothing", async () => {

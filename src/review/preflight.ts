@@ -667,6 +667,9 @@ const REMOVED_HUNTER_NOTES: Readonly<Record<string, string>> = {
 // The one warning line for a removed hunter's `models` role (routing.ts,
 // removedHunterRoles returns only those roles).
 export function removedHunterRoleWarning(role: string): string {
+  if (role === `hunter.${SECOND_HUNTER_KEY}`) {
+    return `models.${role} is ignored: this review does not run the second hunter (second_hunter)`;
+  }
   const note = REMOVED_HUNTER_NOTES[role.slice("hunter.".length)];
   return `models.${role} ${note ?? PARITY_REMOVED}`;
 }
