@@ -3929,6 +3929,12 @@ async function runFindingCheck(
         systemPromptPath,
         prompt,
         tools: agent.tools,
+        // The engine's folder above each library, never the library's own root:
+        // the CLI can take configuration from the root of an added folder, and
+        // that root is a stranger's package.
+        ...(sources.size > 0
+          ? { readDirs: [...new Set([...sources.values()].map(path.dirname))] }
+          : {}),
         mcpConfigPath: input.mcpConfigPath,
         model: seat.model,
         effort: seat.effort,

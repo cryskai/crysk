@@ -167,7 +167,8 @@ skips exits `1`; a `--dry-run` that reports it would skip does not change its ex
 ## Isolation model
 
 Spawned agents run with a read-only tool surface (Read/Grep/Glob plus the codegraph MCP server and
-nothing else): no Write, no Bash, no network tools, `--strict-mcp-config`, no user settings. The
+nothing else): no Write, no Bash, no network tools, `--strict-mcp-config`, no user settings. Their
+file tools open nothing outside the reviewed tree, except library source Crysk downloads for them. The
 driver owns every file write and all `gh`/`git` I/O. In PR mode the reviewed tree is a detached
 worktree containing only tracked bytes at the PR's head — agents never see your working copy.
 

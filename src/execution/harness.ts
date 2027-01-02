@@ -1852,6 +1852,7 @@ export class StepExecutionHarness implements StepRunner {
         userPrompt: pendingFormatPrompt ?? step.prompt,
         cwd: canonicalCwd,
         tools: step.tools,
+        ...(step.readDirs === undefined ? {} : { readDirs: step.readDirs }),
         mcpConfigPath: step.mcpConfigPath,
         isolation: projection
           ? {

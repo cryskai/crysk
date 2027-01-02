@@ -87,6 +87,9 @@ export interface TransportRequest {
   readonly userPrompt: string;
   readonly cwd: string;
   readonly tools: readonly string[];
+  // Folders the agent may read besides `cwd`. Claude CLI only: OpenCode
+  // rejects any read outside `cwd`.
+  readonly readDirs?: readonly string[];
   readonly mcpConfigPath?: string;
   readonly isolation: IsolationProjection;
 }

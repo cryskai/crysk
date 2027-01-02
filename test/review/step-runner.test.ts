@@ -172,7 +172,7 @@ describe("buildStepArgv", () => {
     expect(flagValue(argv, "--tools")).toBe(
       "Read,Grep,Glob,mcp__codegraph__codegraph_explore",
     );
-    expect(flagValue(argv, "--permission-mode")).toBe("bypassPermissions");
+    expect(flagValue(argv, "--permission-mode")).toBe("dontAsk");
     expect(flagValue(argv, "--model")).toBe(spec.model);
     expect(argv).toContain("--exclude-dynamic-system-prompt-sections");
   });
@@ -279,6 +279,19 @@ describe("ClaudeCodeRunner success path", () => {
     expect(
       Object.keys(stepResult.usageV2 ?? {}).filter((key) => /cost/i.test(key)),
     ).toEqual([]);
+  });
+});
+
+describe("ClaudeCodeRunner read confinement", () => {
+  test("a step's extra folders reach the spawned command", async () => {
+    const { spawnFn, calls } = makeFakeSpawn([
+      { stdout: envelope(JSON.stringify(GOOD_DRAFT)) },
+    ]);
+    const runner = new ClaudeCodeRunner({ spawnFn, childEnv: {} });
+    await runner.run(await makeSpec({ readDirs: ["/tmp/libs/a"] }));
+    const argv = calls[0]?.argv ?? [];
+    expect(flagValue(argv, "--permission-mode")).toBe("dontAsk");
+    expect(flagValue(argv, "--add-dir")).toBe("/tmp/libs/a");
   });
 });
 

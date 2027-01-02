@@ -262,8 +262,8 @@ function baseSourceTag(ctx: PlanContext): string {
 // true, and read at most once — so it does not belong between the operator
 // and the yes/no they are about to give.
 const PERMISSIONS_NOTE =
-  "steps run with --permission-mode bypassPermissions, bounded only by " +
-  "each agent's read-only tool allow-list";
+  "steps run with --permission-mode dontAsk: read-only tools, and no file " +
+  "outside the reviewed tree";
 
 function agentRow(
   ctx: {
