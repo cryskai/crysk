@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Claude agents can only read the repository under review.** They ran in a mode that allowed their read tools on any path, so an agent could open files anywhere on the machine, and some searched the home folder for installed packages. They can now read the reviewed tree and, for the finding check, the library source Crysk downloaded for it. Links that lead out of the tree are refused too. One gap remains: the codegraph tool can still query another repository on the same machine that has its own codegraph index.
+
 ## [0.14.0] - 2027-01-01
 
 ### Added

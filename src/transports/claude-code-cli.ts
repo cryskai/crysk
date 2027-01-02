@@ -36,6 +36,7 @@ import {
   normalizePartialUsage,
   normalizeUnavailableUsage,
 } from "../execution/usage-normalized";
+import { claudePermissionArgs } from "./claude-permissions";
 
 // §9.2 non-secret provider label this transport's route always resolves to
 // (the only route it drives is Anthropic-via-Claude-CLI). A per-request
@@ -679,8 +680,7 @@ export class ClaudeCodeCliTransport implements ProviderTransport {
       "",
       "--tools",
       request.tools.join(","),
-      "--permission-mode",
-      "bypassPermissions",
+      ...claudePermissionArgs(request),
       "--model",
       claudeCliModel(request.route),
       "--effort",

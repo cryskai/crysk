@@ -484,7 +484,7 @@ describe("production runtime PR1", () => {
         "--tools",
         "Read",
         "--permission-mode",
-        "bypassPermissions",
+        "dontAsk",
         "--model",
         "sonnet",
         "--effort",

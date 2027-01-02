@@ -25,6 +25,7 @@ import { runWithFallback } from "../execution/model-fallback";
 import type { SpendReservation } from "../execution/spend-limiter";
 import type { NormalizedUsage } from "../execution/usage-normalized";
 import type { CredentialBroker } from "../security/credential-broker";
+import { claudePermissionArgs } from "../transports/claude-permissions";
 import type { SessionUsage } from "../usage";
 
 export interface StepSpec {
@@ -36,6 +37,8 @@ export interface StepSpec {
   prompt: string;
   // From agent frontmatter.
   tools: string[];
+  // Folders the agent may read besides `cwd`; it can read nothing else.
+  readDirs?: readonly string[];
   // Codegraph-only mcp.json.
   mcpConfigPath: string;
   model: string;
@@ -218,8 +221,7 @@ export function buildStepArgv(step: StepSpec): string[] {
     "",
     "--tools",
     step.tools.join(","),
-    "--permission-mode",
-    "bypassPermissions",
+    ...claudePermissionArgs(step),
     "--model",
     step.model,
     "--effort",

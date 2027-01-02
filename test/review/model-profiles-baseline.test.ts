@@ -19,6 +19,10 @@
 // five steps moved; the harness finding became inferential so the refuter
 // step it pins still runs, and its request is byte-identical.
 //
+// Re-captured on 2027-01-02 after the agents were confined to the reviewed tree
+// (src/transports/claude-permissions.ts): only the permission flags of the argv
+// moved.
+//
 // To re-capture (only on purpose, and only on a commit whose behavior is the
 // intended baseline): CRYSK_WRITE_PROFILES_BASELINE=1 bun test <this file>,
 // then `./node_modules/.bin/biome format --write` over the fixture directory.

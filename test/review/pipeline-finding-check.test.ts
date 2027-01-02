@@ -691,11 +691,16 @@ describe("suspicions: what a hunter could not settle", () => {
     );
     const urls: string[] = [];
     let seen = "";
+    let named = "none";
+    let readable: readonly string[] = [];
     const runner = new FakeStepRunner({
       ...withDoubts([], [doubt]),
       "finding-check": (spec) => {
         const folder = /npm lister@2\.1\.0: (\S+)/.exec(spec.prompt)?.[1] ?? "";
         seen = readFileSync(path.join(folder, "package/index.js"), "utf8");
+        // The agent can read nothing outside the tree but what is named here.
+        readable = spec.readDirs ?? [];
+        named = folder;
         return checker()(spec);
       },
     });
@@ -710,6 +715,7 @@ describe("suspicions: what a hunter could not settle", () => {
       "https://registry.npmjs.org/lister/-/lister-2.1.0.tgz",
     ]);
     expect(seen).toBe("paginate()");
+    expect(readable).toEqual([named]);
     expect(existsSync(path.join(input.runDir, "libraries"))).toBe(false);
   });
 

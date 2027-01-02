@@ -3929,6 +3929,7 @@ async function runFindingCheck(
         systemPromptPath,
         prompt,
         tools: agent.tools,
+        ...(sources.size > 0 ? { readDirs: [...sources.values()] } : {}),
         mcpConfigPath: input.mcpConfigPath,
         model: seat.model,
         effort: seat.effort,
