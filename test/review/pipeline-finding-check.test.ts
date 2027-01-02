@@ -698,7 +698,8 @@ describe("suspicions: what a hunter could not settle", () => {
       "finding-check": (spec) => {
         const folder = /npm lister@2\.1\.0: (\S+)/.exec(spec.prompt)?.[1] ?? "";
         seen = readFileSync(path.join(folder, "package/index.js"), "utf8");
-        // The agent can read nothing outside the tree but what is named here.
+        // The agent can read nothing outside the tree but what is named here,
+        // and the package's own root must not be named.
         readable = spec.readDirs ?? [];
         named = folder;
         return checker()(spec);
@@ -715,7 +716,7 @@ describe("suspicions: what a hunter could not settle", () => {
       "https://registry.npmjs.org/lister/-/lister-2.1.0.tgz",
     ]);
     expect(seen).toBe("paginate()");
-    expect(readable).toEqual([named]);
+    expect(readable).toEqual([path.dirname(named)]);
     expect(existsSync(path.join(input.runDir, "libraries"))).toBe(false);
   });
 
